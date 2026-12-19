@@ -8,9 +8,11 @@
 # mounted read-only, except while a model is written.
 #
 # llama-server (/etc/init.d/oraspi-llm) serves the model and a chat page on
-# 127.0.0.1:8080: use it on the board, or from another computer through an SSH
-# tunnel. "lan on" opens it to everyone on the local network, with no login.
-# The choice is kept in /data/lan, so it stays through updates.
+# http://127.0.0.1:8080: use it on the board, or from another computer through
+# an SSH tunnel. "lan on" opens it to everyone on the local network, with no
+# login, as https://HOSTNAME.local (port 443). The certificate is made on the
+# board and signed by itself. The choice and the certificate are kept in
+# /data, so they stay through updates.
 #
 #   status                          show the model and the server
 #   lan on|off                      open or close the server to the local network
@@ -96,15 +98,18 @@ cmd_status() {
     pid=$(cat /run/oraspi-llm.pid 2> /dev/null || true)
     if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; then
         mib=$(awk '/^VmRSS:/ { print int($2 / 1024) }' /proc/"$pid"/status)
-        if curl -fsS -m 2 http://127.0.0.1:8080/health > /dev/null 2>&1; then
+        # -k: the certificate is our own, and this is the board itself.
+        url=http://127.0.0.1:8080
+        if [ -f $DATA/lan ]; then url=https://127.0.0.1:443; fi
+        if curl -kfsS -m 2 $url/health > /dev/null 2>&1; then
             state=ready
         else
             state="loading the model"
         fi
-        echo "Server: $state on port 8080, $mib MiB RAM"
+        echo "Server: $state on ${url#*//}, $mib MiB RAM"
         if [ -f $DATA/lan ]; then
             ip=$(ip -4 -o addr show scope global | awk '{ sub("/.*", "", $4); print $4; exit }')
-            echo "Network: open to the local network, http://${ip:-BOARD}:8080"
+            echo "Network: open to the local network, https://$(hostname).local (https://${ip:-BOARD})"
         else
             echo "Network: closed (open it with: oraspi-llm lan on)"
         fi
@@ -155,7 +160,26 @@ cmd_lan() {
     exec 9> $LOCK
     flock -n 9 || die "another oraspi-llm command is running"
     data_rw
-    if [ "$1" = on ]; then : > $DATA/lan; else rm -f $DATA/lan; fi
+    if [ "$1" = on ]; then
+        if [ ! -f $DATA/tls/cert.pem ]; then
+            # Our own certificate for the name. 825 days is the longest time
+            # that all browsers accept.
+            name=$(hostname).local
+            mkdir -p $DATA/tls
+            (umask 077 && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+                -nodes -days 825 -subj "/CN=$name" -addext "subjectAltName=DNS:$name" \
+                -addext "extendedKeyUsage=serverAuth" \
+                -keyout $DATA/tls/key.pem -out $DATA/tls/cert.pem.new 2> /dev/null) ||
+                die "cannot make the certificate"
+            chgrp llm $DATA/tls/key.pem
+            chmod 640 $DATA/tls/key.pem
+            chmod 644 $DATA/tls/cert.pem.new
+            mv $DATA/tls/cert.pem.new $DATA/tls/cert.pem
+        fi
+        : > $DATA/lan
+    else
+        rm -f $DATA/lan
+    fi
     data_ro
     # The lock is closed, so the server does not keep it.
     /etc/init.d/oraspi-llm restart 9>&-

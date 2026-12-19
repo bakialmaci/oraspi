@@ -1,36 +1,23 @@
 # oraspi
 
-**A minimal, secure Yocto Linux for the Raspberry Pi 3 B+ with Wi-Fi, SSH and
-A/B over-the-air (OTA) updates with automatic rollback. One command builds it in
-Docker, on Linux, macOS or Windows.**
+**A small Yocto Linux for the Raspberry Pi 3 B+: Wi-Fi, SSH, A/B updates over
+SSH with automatic rollback, and an on-board language model. It builds in
+Docker on Linux, macOS and Windows.**
 
 [![Yocto 6.0 LTS](https://img.shields.io/badge/Yocto-6.0%20wrynose%20LTS-blue)](https://www.yoctoproject.org/)
 [![Raspberry Pi 3 B+](https://img.shields.io/badge/Raspberry%20Pi-3%20B%2B-c51a4a)](https://www.raspberrypi.com/products/raspberry-pi-3-model-b-plus/)
 [![Build in Docker](https://img.shields.io/badge/build-Docker-2496ed)](https://docs.docker.com/get-docker/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-oraspi starts, joins your Wi-Fi and accepts SSH, and contains nothing else. You
-build it with one command and flash the SD card once. After that, every new
-build goes to the running board over SSH in about 40 seconds. If a new build
-does not start, the board goes back to the previous one by itself.
+## What it does
 
-## Features
-
-- **Fast.** SSH is up about 10 s after the board starts.
-- **Small.** A 21 MB image to download, 37 MB of root file system in use, 56 MB
-  of RAM in use without a language model.
-- **Safe OTA updates.** Two systems on the card (A/B). Every file is checked by
-  SHA-256. The new system starts once as a trial, guarded by the hardware
-  watchdog, and is kept only when it answers over SSH. No extra packages.
-- **Secure by default.** SSH with keys only, nothing but port 22 open, a
-  read-only boot partition, no Wi-Fi passphrase in the image.
-- **Local language model.** llama.cpp serves a small model on the board itself,
-  with no cloud. A home command becomes a tool call in about 3.5 s. One
-  command sends the model, and updates keep it.
-- **Easy to build.** Everything runs in Docker, with Yocto 6.0 LTS pinned by
-  commit. The first build takes hours, later builds take minutes.
-- **Clean.** The build has no warnings and the boot console shows no errors.
-  busybox init, no systemd, no udev.
+| Area | What you get |
+|---|---|
+| System | busybox init, no systemd, no udev. SSH answers about 10 s after power on. 21 MB image, 37 MB root file system, 56 MB of RAM in use. |
+| Updates | Two systems on the card. A new build goes to the running board over SSH in about 40 s. Every file is checked by SHA-256. The new system runs once as a trial under the hardware watchdog and is kept only if it answers over SSH. Otherwise the board returns to the previous system. |
+| Security | SSH with keys only. Port 22 is the only open port by default. The boot partition is read-only. The image holds the WPA hash, not the Wi-Fi passphrase. |
+| Language model | llama.cpp runs a small model on the board, with no cloud. A home command becomes a tool call in about 3.5 s. A chat page can be opened to the local network as `https://oraspi.local`. |
+| Build | One command, in Docker. Yocto 6.0 LTS and all sources are pinned by commit. The build has no warnings. |
 
 ## Contents
 
@@ -260,7 +247,7 @@ error: The update was not kept. The board runs the previous system.
 | `./oraspi clean` | Remove the build output. Downloads and the cache are kept. |
 | `./oraspi help` | Show the list of commands. |
 | `./oraspi ai` | Chat with the language model on the board, in the terminal. |
-| `./oraspi ai lan on` | Open the chat page to the local network. `off` closes it. |
+| `./oraspi ai lan on` | Open the chat page to the local network as `https://oraspi.local`. `off` closes it. |
 | `./oraspi ssh` | Log in to the board as `root`. It finds the board like `ai` does. |
 | `scripts/flash.sh` | List the removable disks (Linux). |
 | `scripts/flash.sh /dev/sdX` | Write `out/oraspi-raspberrypi3-64.wic.xz` to the card. |
@@ -293,7 +280,7 @@ kept, so it can be used in scripts.
 | `oraspi-ota rollback` | Start the system in the other slot once, as a trial. |
 | `oraspi-ota commit` | During a trial, keep the system that runs now (within 120 s of the start). |
 | `oraspi-llm status` | Show the language model, the server and the space on `/data`. |
-| `oraspi-llm lan on` | Open the model server and the chat page to the local network. `off` closes it. |
+| `oraspi-llm lan on` | Open the model server and the chat page to the local network over HTTPS. `off` closes it. |
 | `/etc/init.d/oraspi-llm restart` | Restart the model server. `stop` frees its RAM. |
 | `wpa_cli status` | Show the Wi-Fi connection. |
 | `ip addr` | Show the IP addresses. |
@@ -328,7 +315,7 @@ scripts/model.sh 192.168.1.23 LFM2.5-350M-QAD-Q4_0.gguf
 Sending LFM2.5-350M-QAD-Q4_0.gguf (209 MiB) to the board.
 Waiting for the server to load the model.
 Model: LFM2.5-350M-QAD-Q4_0.gguf, 209 MiB
-Server: ready on port 8080, 294 MiB RAM
+Server: ready on 127.0.0.1:8080, 294 MiB RAM
 Data: 28.9G free of 29.1G
 Done in 83 s.
 ```
@@ -341,8 +328,9 @@ boot when there is a model.
 
 ### Use it
 
-The server listens on `127.0.0.1:8080` on the board only. From your computer,
-open an SSH tunnel, then talk to `localhost:8080`:
+The server listens on `127.0.0.1:8080` on the board only (when it is shared on
+the network, see below, it is `https://oraspi.local` instead). From your
+computer, open an SSH tunnel, then talk to `localhost:8080`:
 
 ```sh
 ssh -N -L 8080:127.0.0.1:8080 root@192.168.1.23
@@ -376,7 +364,7 @@ The answer has `tool_calls` with `light` and
 oraspi ai  local language model on the board
   Board: 192.168.1.23, CPU 48 C
   Model: LFM2.5-350M-QAD-Q4_0.gguf, 209 MiB
-  Server: ready on port 8080, 293 MiB RAM
+  Server: ready on 127.0.0.1:8080, 293 MiB RAM
   Data: 28.9G free of 29.1G
   /help lists the commands. The first answer takes a few seconds longer.
 
@@ -398,25 +386,37 @@ To choose a board yourself, use `./oraspi ai 192.168.1.23` or set
 
 ### Share it on the local network
 
-Other people on the same network can chat from any browser, on Windows, Linux,
-macOS or a phone. Nothing is installed on their side. The board serves a small
-chat page. It is closed by default. Open it with:
+Other people on the same network can chat from a browser, on Windows, Linux,
+macOS or a phone. Nothing is installed on their side. It is closed by default.
+Open it with:
 
 ```sh
 ./oraspi ai lan on
 ```
 
 ```
-Network: open to the local network, http://192.168.1.23:8080
+Network: open to the local network, https://oraspi.local (https://192.168.1.23)
 ```
 
-Give people that address. `./oraspi ai lan off` closes it again. The choice is
-kept through restarts and updates.
+The board then:
 
-There is no login: everyone who can reach the board on the network can use the
-model, and the API on the same port. Open it only on a network you trust, and
-do not forward the port to the internet. Requests are answered one at a time,
-so with several people each one waits for the others.
+- serves the chat page and the API over HTTPS (TLS 1.3) on port 443,
+- answers for its name, `oraspi.local`, by multicast DNS,
+- sends plain HTTP requests on port 80 to the HTTPS address.
+
+`./oraspi ai lan off` closes all three. The choice is kept through restarts and
+updates.
+
+The board makes its own certificate, so a browser shows a warning the first
+time. The connection is encrypted, but the browser cannot check who made the
+certificate. Accept it once per device, or install `/data/tls/cert.pem` from
+the board as a trusted certificate. A certificate without a warning needs a
+public domain name that you own.
+
+There is no login: everyone on the network can use the model and the API.
+Open it only on a network you trust, and do not forward the ports to the
+internet. Requests are answered one at a time. If a device does not find
+`oraspi.local`, use the address in brackets.
 
 ### Get fast and correct answers
 
@@ -499,7 +499,7 @@ small C program that sets the `tryboot` flag. No other package is installed.
 | Boot | No U-Boot, no splash, `boot_delay=0`, `gpu_mem=16`, kernel `quiet`. |
 | Storage | Two root file systems (slot a and b), ext4, read-write. `/boot` is mounted read-only. Logs and `/tmp` are in RAM. `/data` (the language model) is made on the rest of the card when the first model is sent. |
 | Updates | A/B over SSH with `scripts/ota.sh`, trial boot with the firmware's `tryboot` flag and the hardware watchdog, automatic return to the previous system. |
-| Language model | llama.cpp 1.2.0 (`llama-server`) as user `llm` on 127.0.0.1:8080, started at boot when `/data/model.gguf` exists. The model is read into RAM once. |
+| Language model | llama.cpp 1.2.0 (`llama-server`) as user `llm` on 127.0.0.1:8080, started at boot when `/data/model.gguf` exists. The model is read into RAM once. Shared on the network, it serves HTTPS on port 443 and `oraspi-names` answers for `oraspi.local`. |
 | Console | Serial console on GPIO 14/15, 115200 baud. |
 
 ## Security
@@ -509,7 +509,8 @@ small C program that sets the `tryboot` flag. No other package is installed.
   `netstat -ltnup`. The DHCP and NTP clients only send requests.
 - The model server listens on 127.0.0.1 only and runs as its own user, not as
   root. Reach it from another computer through an SSH tunnel. Only
-  `oraspi-llm lan on` opens it (TCP port 8080, no login) to the local network.
+  `oraspi-llm lan on` opens it to the local network: HTTPS on port 443 with no
+  login, a redirect on port 80, and multicast DNS on UDP port 5353.
 - `root` has no password on the serial console. Only someone with physical
   access to the board can use it.
 - Only the WPA hash of the Wi-Fi passphrase goes into the image. The passphrase

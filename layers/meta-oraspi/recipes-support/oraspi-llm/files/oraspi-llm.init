@@ -7,13 +7,20 @@
 ### END INIT INFO
 
 # Serves /data/model.gguf and a chat page (see oraspi-llm). Only programs on
-# the board can connect, unless "oraspi-llm lan on" opened the server to the
-# local network.
+# the board can connect (http://127.0.0.1:8080), unless "oraspi-llm lan on"
+# opened the server to the local network. Then it serves HTTPS on port 443,
+# and oraspi-names answers for the name HOSTNAME.local.
 MODEL=/data/model.gguf
 PIDFILE=/run/oraspi-llm.pid
 DAEMON=/usr/bin/llama-server
+NAMES=/usr/sbin/oraspi-names
+NAMES_PID=/run/oraspi-names.pid
 
 stop() {
+    if [ -f $NAMES_PID ]; then
+        start-stop-daemon -K -q -p $NAMES_PID -x $NAMES
+        rm -f $NAMES_PID
+    fi
     [ -f $PIDFILE ] || return 0
     pid=$(cat $PIDFILE)
     start-stop-daemon -K -q -p $PIDFILE -x $DAEMON
@@ -28,10 +35,16 @@ start)
     [ -f $MODEL ] || exit 0
     # The model is read into RAM once (no swap, so it stays there). The
     # sampling defaults are the ones the model card gives.
-    host=127.0.0.1
-    if [ -f /data/lan ]; then host=0.0.0.0; fi
+    listen="--host 127.0.0.1 --port 8080"
+    if [ -f /data/lan ] && [ -f /data/tls/cert.pem ]; then
+        listen="--host 0.0.0.0 --port 443 --ssl-cert-file /data/tls/cert.pem --ssl-key-file /data/tls/key.pem"
+        # Both servers run as the user llm: let it use ports 80 and 443.
+        echo 80 > /proc/sys/net/ipv4/ip_unprivileged_port_start
+        start-stop-daemon -S -q -o -b -m -p $NAMES_PID -c llm -x $NAMES
+    fi
+    # shellcheck disable=SC2086 # $listen holds several options
     start-stop-daemon -S -q -o -b -m -p $PIDFILE -c llm -x $DAEMON -- \
-        -m $MODEL --host $host --port 8080 --path /usr/share/oraspi-llm \
+        -m $MODEL $listen --path /usr/share/oraspi-llm \
         -t 4 -c 4096 -np 1 -lm none -fit off -cram 64 \
         --temp 0.1 --top-k 50 --repeat-penalty 1.05
     ;;

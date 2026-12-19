@@ -1,0 +1,269 @@
+/*
+ * Make the board reachable by name on the local network, for the chat page:
+ *
+ * - answer multicast DNS questions for HOSTNAME.local with the board's IPv4
+ *   address (RFC 6762, only what a name lookup needs);
+ * - send every HTTP request on port 80 to https://HOSTNAME.local/.
+ *
+ * Started by /etc/init.d/oraspi-llm when the server is open to the network.
+ * Runs as an unprivileged user.
+ */
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#define MDNS_ADDR "224.0.0.251"
+#define MDNS_PORT 5353
+#define TYPE_A 1
+#define TYPE_AAAA 28
+#define TYPE_NSEC 47
+#define TYPE_ANY 255
+
+static char name[80];            /* "oraspi.local" */
+static unsigned char wire[82];   /* the same as DNS labels */
+static size_t wire_len;
+
+/* Join the mDNS group on every interface that has an IPv4 address. Called
+ * again and again: the network can come up later. */
+static void join(int s)
+{
+    struct ifaddrs *list, *i;
+    struct ip_mreq m;
+
+    if (getifaddrs(&list) < 0)
+        return;
+    for (i = list; i; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || (i->ifa_flags & IFF_LOOPBACK))
+            continue;
+        m.imr_multiaddr.s_addr = inet_addr(MDNS_ADDR);
+        m.imr_interface = ((struct sockaddr_in *)i->ifa_addr)->sin_addr;
+        setsockopt(s, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof(m));
+    }
+    freeifaddrs(list);
+}
+
+/* Read the name at *off as lower case "a.b". Returns 0 on success. */
+static int read_name(const unsigned char *p, size_t len, size_t *off, char *out, size_t max)
+{
+    size_t o = *off, n = 0;
+    int jumps = 0, moved = 0;
+
+    for (;;) {
+        if (o >= len)
+            return -1;
+        unsigned c = p[o];
+        if (c == 0) {
+            o++;
+            break;
+        }
+        if ((c & 0xc0) == 0xc0) {
+            if (o + 1 >= len || ++jumps > 8)
+                return -1;
+            if (!moved)
+                *off = o + 2;
+            moved = 1;
+            o = (c & 0x3f) << 8 | p[o + 1];
+            continue;
+        }
+        if (c > 63 || o + 1 + c > len || n + c + 2 > max)
+            return -1;
+        if (n)
+            out[n++] = '.';
+        for (unsigned k = 0; k < c; k++)
+            out[n++] = tolower(p[o + 1 + k]);
+        o += 1 + c;
+    }
+    out[n] = 0;
+    if (!moved)
+        *off = o;
+    return 0;
+}
+
+/* The address this board uses to reach the sender. */
+static int local_addr(const struct sockaddr_in *peer, struct in_addr *out)
+{
+    struct sockaddr_in a;
+    socklen_t n = sizeof(a);
+    int s = socket(AF_INET, SOCK_DGRAM, 0), r = -1;
+
+    if (s < 0)
+        return -1;
+    if (connect(s, (const struct sockaddr *)peer, sizeof(*peer)) == 0 &&
+        getsockname(s, (struct sockaddr *)&a, &n) == 0) {
+        *out = a.sin_addr;
+        r = 0;
+    }
+    close(s);
+    return r;
+}
+
+static size_t put16(unsigned char *p, unsigned v)
+{
+    p[0] = v >> 8;
+    p[1] = v;
+    return 2;
+}
+
+static void mdns(int s)
+{
+    unsigned char q[1500], r[256];
+    char qname[256];
+    struct sockaddr_in from, to;
+    socklen_t fl = sizeof(from);
+    struct in_addr me;
+    size_t off = 12, n;
+    unsigned qtype = 0, qclass = 0, want = 0, count;
+    ssize_t len = recvfrom(s, q, sizeof(q), 0, (struct sockaddr *)&from, &fl);
+
+    /* Only standard queries. */
+    if (len < 12 || (q[2] & 0xf8))
+        return;
+    count = q[4] << 8 | q[5];
+    for (unsigned i = 0; i < count && i < 16 && !want; i++) {
+        if (read_name(q, len, &off, qname, sizeof(qname)) < 0 || off + 4 > (size_t)len)
+            return;
+        qtype = q[off] << 8 | q[off + 1];
+        qclass = q[off + 2] << 8 | q[off + 3];
+        off += 4;
+        if (!strcmp(qname, name) && ((qclass & 0x7fff) == 1 || (qclass & 0x7fff) == 255) &&
+            (qtype == TYPE_A || qtype == TYPE_AAAA || qtype == TYPE_ANY))
+            want = 1;
+    }
+    if (!want || local_addr(&from, &me) < 0)
+        return;
+
+    /* A sender that is not an mDNS responder gets a plain DNS answer back. */
+    int legacy = ntohs(from.sin_port) != MDNS_PORT;
+    unsigned cls = legacy ? 1 : 0x8001, ttl = legacy ? 10 : 120;
+
+    memset(r, 0, 12);
+    if (legacy) {
+        r[0] = q[0];
+        r[1] = q[1];
+    }
+    r[2] = 0x84;
+    r[5] = legacy;
+    r[7] = 1;
+    n = 12;
+    if (legacy) {
+        memcpy(r + n, wire, wire_len);
+        n += wire_len;
+        n += put16(r + n, qtype);
+        n += put16(r + n, 1);
+    }
+    memcpy(r + n, wire, wire_len);
+    n += wire_len;
+    if (qtype == TYPE_AAAA) {
+        /* No IPv6 address: say that the name has only an A record. */
+        n += put16(r + n, TYPE_NSEC);
+        n += put16(r + n, cls);
+        n += put16(r + n, 0);
+        n += put16(r + n, ttl);
+        n += put16(r + n, wire_len + 3);
+        memcpy(r + n, wire, wire_len);
+        n += wire_len;
+        r[n++] = 0;
+        r[n++] = 1;
+        r[n++] = 0x40;
+    } else {
+        n += put16(r + n, TYPE_A);
+        n += put16(r + n, cls);
+        n += put16(r + n, 0);
+        n += put16(r + n, ttl);
+        n += put16(r + n, 4);
+        memcpy(r + n, &me, 4);
+        n += 4;
+    }
+
+    to = from;
+    if (!legacy && !(qclass & 0x8000)) {
+        to.sin_addr.s_addr = inet_addr(MDNS_ADDR);
+        to.sin_port = htons(MDNS_PORT);
+        setsockopt(s, IPPROTO_IP, IP_MULTICAST_IF, &me, sizeof(me));
+    }
+    sendto(s, r, n, 0, (struct sockaddr *)&to, sizeof(to));
+}
+
+static void redirect(int t)
+{
+    char buf[1024];
+    struct timeval tv = { 2, 0 };
+    int c = accept(t, NULL, NULL);
+
+    if (c < 0)
+        return;
+    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    if (read(c, buf, sizeof(buf)) > 0) {
+        int n = snprintf(buf, sizeof(buf),
+                         "HTTP/1.1 301 Moved Permanently\r\nLocation: https://%s/\r\n"
+                         "Content-Length: 0\r\nConnection: close\r\n\r\n", name);
+        if (write(c, buf, n) < 0) {
+            /* The client is gone. */
+        }
+    }
+    close(c);
+}
+
+static int listener(int type, int port)
+{
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port) };
+    int one = 1, s = socket(AF_INET, type, 0);
+
+    if (s < 0)
+        return -1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    if (bind(s, (struct sockaddr *)&a, sizeof(a)) < 0 || (type == SOCK_STREAM && listen(s, 8) < 0)) {
+        close(s);
+        return -1;
+    }
+    return s;
+}
+
+int main(void)
+{
+    char host[64];
+    struct pollfd fds[2];
+    unsigned char ttl = 255;
+    size_t n;
+
+    if (gethostname(host, sizeof(host)) < 0 || !host[0] || strchr(host, '.')) {
+        fprintf(stderr, "oraspi-names: the host name must be one label\n");
+        return 1;
+    }
+    host[sizeof(host) - 1] = 0;
+    for (n = 0; host[n]; n++)
+        host[n] = tolower(host[n]);
+    snprintf(name, sizeof(name), "%s.local", host);
+    wire[0] = n;
+    memcpy(wire + 1, host, n);
+    memcpy(wire + 1 + n, "\5local", 7);
+    wire_len = n + 8;
+
+    fds[0].fd = listener(SOCK_DGRAM, MDNS_PORT);
+    fds[1].fd = listener(SOCK_STREAM, 80);
+    if (fds[0].fd < 0 || fds[1].fd < 0) {
+        perror("oraspi-names: bind");
+        return 1;
+    }
+    fds[0].events = fds[1].events = POLLIN;
+    setsockopt(fds[0].fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
+
+    for (;;) {
+        join(fds[0].fd);
+        if (poll(fds, 2, 10000) <= 0)
+            continue;
+        if (fds[0].revents & POLLIN)
+            mdns(fds[0].fd);
+        if (fds[1].revents & POLLIN)
+            redirect(fds[1].fd);
+    }
+}

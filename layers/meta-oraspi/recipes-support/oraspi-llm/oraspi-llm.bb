@@ -2,7 +2,7 @@ SUMMARY = "oraspi local language model: llama-server on 127.0.0.1, model in /dat
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
-SRC_URI = "file://oraspi-llm file://oraspi-llm.init file://oraspi-datapart.c file://index.html"
+SRC_URI = "file://oraspi-llm file://oraspi-llm.init file://oraspi-datapart.c file://oraspi-names.c file://index.html"
 S = "${UNPACKDIR}"
 
 inherit update-rc.d useradd
@@ -21,15 +21,17 @@ INITSCRIPT_PARAMS = "start 90 5 ."
 
 do_compile() {
     ${CC} ${CFLAGS} ${LDFLAGS} -o oraspi-datapart ${S}/oraspi-datapart.c
+    ${CC} ${CFLAGS} ${LDFLAGS} -o oraspi-names ${S}/oraspi-names.c
 }
 
 do_install() {
     install -D -m 0755 ${S}/oraspi-llm ${D}${sbindir}/oraspi-llm
     install -D -m 0755 oraspi-datapart ${D}${sbindir}/oraspi-datapart
+    install -D -m 0755 oraspi-names ${D}${sbindir}/oraspi-names
     install -D -m 0755 ${S}/oraspi-llm.init ${D}${sysconfdir}/init.d/oraspi-llm
     install -D -m 0644 ${S}/index.html ${D}${datadir}/oraspi-llm/index.html
     install -d -m 0755 ${D}/data
 }
 
 FILES:${PN} += "/data"
-RDEPENDS:${PN} = "llama-cpp e2fsprogs-mke2fs curl busybox"
+RDEPENDS:${PN} = "llama-cpp e2fsprogs-mke2fs curl openssl-bin busybox"

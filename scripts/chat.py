@@ -19,6 +19,7 @@ import json
 import os
 import shlex
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -105,6 +106,17 @@ def find_board():
     die("no board found on the local network. Give the address: oraspi ai BOARD")
 
 
+# The board's certificate is its own and names HOSTNAME.local, not the tunnel's
+# 127.0.0.1. The SSH tunnel already proves which board answers.
+TLS = ssl.create_default_context()
+TLS.check_hostname = False
+TLS.verify_mode = ssl.CERT_NONE
+
+
+def urlopen(req, timeout):
+    return urllib.request.urlopen(req, timeout=timeout, context=TLS)
+
+
 def board_status(board):
     """The lines of "oraspi-llm status" and the CPU temperature."""
     run = subprocess.run(
@@ -124,21 +136,22 @@ def show_status(board):
     return lines
 
 
-def open_tunnel(board):
+def open_tunnel(board, https):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
+    remote = 443 if https else 8080
     tunnel = subprocess.Popen(
         ssh_base(board) + ["-N", "-o", "ExitOnForwardFailure=yes",
-                           "-L", f"127.0.0.1:{port}:127.0.0.1:8080"],
+                           "-L", f"127.0.0.1:{port}:127.0.0.1:{remote}"],
         stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-    url = f"http://127.0.0.1:{port}"
+    url = f"{'https' if https else 'http'}://127.0.0.1:{port}"
     end = time.time() + 20
     while time.time() < end:
         if tunnel.poll() is not None:
             die(tunnel.stderr.read().strip() or "the SSH tunnel closed")
         try:
-            with urllib.request.urlopen(url + "/health", timeout=2):
+            with urlopen(url + "/health", 2):
                 return tunnel, url
         except (urllib.error.URLError, OSError):
             time.sleep(0.3)
@@ -148,7 +161,7 @@ def open_tunnel(board):
 
 def context_size(url):
     try:
-        with urllib.request.urlopen(url + "/props", timeout=5) as r:
+        with urlopen(url + "/props", 5) as r:
             return json.load(r)["default_generation_settings"]["n_ctx"]
     except (urllib.error.URLError, OSError, KeyError, ValueError):
         return 4096
@@ -162,7 +175,7 @@ def ask(url, messages):
     text = ""
     timings = {}
     try:
-        with urllib.request.urlopen(req, timeout=600) as r:
+        with urlopen(req, 600) as r:
             for raw in r:
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("data: ") or line == "data: [DONE]":
@@ -217,7 +230,7 @@ def main():
     remember(board)
     if not any(line.startswith("Server: ready") for line in lines):
         die("the model server is not ready. Send a model with scripts/model.sh, or wait for it to load.")
-    tunnel, url = open_tunnel(board)
+    tunnel, url = open_tunnel(board, any("https://" in line for line in lines))
     limit = context_size(url) * 2 // 3
     print(dim("  /help lists the commands. The first answer takes a few seconds longer."))
 
