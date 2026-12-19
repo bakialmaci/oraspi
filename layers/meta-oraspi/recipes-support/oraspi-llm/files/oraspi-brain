@@ -40,6 +40,8 @@ model on the board when that one found nothing or did not answer.
   GET  /memory      the facts
   POST /memory      {"add": TEXT, "group": GROUP}, {"forget": ID} or
                     {"edit": ID, "text": TEXT, "group": GROUP}
+  GET  /profile     the picture of the owner that is made from the facts
+  POST /profile     make it again now
   GET  /stats       the state of the board: processor, memory, heat, disk, Wi-Fi
   GET  /limits      the remote models that rest, and for how many seconds
   GET  /docs        the files
@@ -88,6 +90,7 @@ PAGE = "/usr/share/oraspi-llm/index.html"
 CERT, KEY, LAN = "/data/tls/cert.pem", "/data/tls/key.pem", "/data/lan"
 MAX_FACTS = 300
 SHARE = DIR + "/share"
+PROFILE = DIR + "/profile.json"
 # The parts of life that facts and messages are sorted into. "me" is who the
 # owner is: name, age, where they live. It is part of every conversation.
 GROUPS = ("me", "family", "work", "health", "sport", "food", "home", "life", "fun", "music", "art",
@@ -827,6 +830,8 @@ def sort_message(conf, message, before):
         memory.add("The user often asks about %s." % got["topic"], "learned", "interest " + got["topic"],
                    got["group"])
     got["memorized"] = kept
+    if kept:
+        study_wake.set()
     return got
 
 
@@ -866,6 +871,66 @@ def sort_facts(conf):
         pass
 
 
+PROFILE_TASK = (
+    "You keep the profile of one person, the user, for the user's personal assistant. Below are the facts "
+    "the assistant has gathered, one a line, with their numbers. A higher number is newer and wins when two "
+    "facts disagree. Write the profile in Markdown under these headings, in this order, leaving out a heading "
+    "with nothing under it:\n"
+    "## Who\n## People\n## Work and study\n## Skills\n## Daily life\n## Likes and interests\n## Places\n## Plans\n"
+    "Join the facts into a picture: who does what with whom, where, since when, and why it matters to the "
+    "user. Under People, one line for each person: the name, who they are to the user, and what is known "
+    "about them and what they do together. Under Work and study, go in order of time and say what is now "
+    "and what was before. The user is one person: a name that is the user's own is never a relative or a "
+    "friend. Merge facts that say the same. Leave out what is unsure, what contradicts a newer fact, and "
+    "facts that make no sense. Add nothing that the facts do not say. Short lines, at most 450 words.")
+profile_at = [0.0]
+
+
+def profile():
+    """The kept profile of the owner: {"text", "facts", "at"}, or None."""
+    try:
+        with open(PROFILE) as f:
+            got = json.load(f)
+        return got if isinstance(got.get("text"), str) and got["text"].strip() else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def build_profile(conf, force=False):
+    """Let the model on the internet join the facts into one picture of the
+    owner: who the people are, what belongs together, what is now and what
+    was before. Only when it may see facts ("oraspi-llm share on"), and at
+    most every 10 minutes, when the facts changed."""
+    facts = memory.facts()
+    if not conf or not facts or not os.path.exists(SHARE):
+        return False
+    mark = hashlib.sha256("\n".join(f["text"] for f in facts).encode()).hexdigest()
+    old = profile()
+    if not force and ((old and old.get("mark") == mark) or time.time() - profile_at[0] < 600):
+        return False
+    profile_at[0] = time.time()
+    body = {"temperature": 0.2, "max_tokens": 2500,
+            "messages": [{"role": "system", "content": PROFILE_TASK}, {"role": "user", "content":
+                         "\n".join("%d: %s" % (f["id"], f["text"]) for f in facts)}]}
+    text = ""
+    # The quick models first: this is a long read and a plain write. A model
+    # that thinks long can come back with nothing, then the next one is asked.
+    for target in models(conf, "ROUTER", "MODEL"):
+        try:
+            with remote_call(conf, body, 60, [target]) as res:
+                text = (json.load(res)["choices"][0]["message"].get("content") or "").strip()
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+            continue
+        if "## " in text:
+            break
+    else:
+        return False
+    with open(PROFILE + ".new", "w") as f:
+        json.dump({"text": text, "facts": len(facts), "at": int(time.time()), "mark": mark, "by": res.model}, f)
+    os.replace(PROFILE + ".new", PROFILE)
+    return True
+
+
 def student():
     """Read the files for facts about the owner, piece by piece, with the
     model on the board, behind the chat. It goes on after a restart."""
@@ -885,6 +950,7 @@ def student():
                 memory.add(fact, "learned")
             docs.was_read(name, n)
         sort_facts(remote_settings())
+        build_profile(remote_settings())
 
 
 def learn_beside(message):
@@ -957,12 +1023,13 @@ class Handler(BaseHTTPRequestHandler):
             # Closing stops the model when the reader went away.
             conn.close()
 
-    def remote(self, conf, turns, known, events, after, search, rich=False):
+    def remote(self, conf, turns, known, events, after, search, rich=False, picture=""):
         """Answer from the model on the internet. False when it fails before
         the answer started: the model on the board answers then. known: the
         facts that it may use. events: what the client gets before the
         answer. after: a function that gives events to send behind it.
-        rich: the client shows Markdown.
+        rich: the client shows Markdown. picture: the profile of the owner,
+        for a message that is about them.
         search: words to look up on the web first, or an empty string.
         oraspi-osint does the search and the model gets what it found. When
         it finds nothing, the model gets the search tool of the service,
@@ -979,6 +1046,10 @@ class Handler(BaseHTTPRequestHandler):
                      "do not repeat it back. Leave out what does not belong to the question: no tips about "
                      "their other plans. What they tell you now is kept for you, so never say that you "
                      "cannot remember:\n" + "\n".join("- " + f["text"] for f in known))
+        if picture:
+            about = ("\nThe profile of the user, made from everything you were told. For a question about "
+                     "the user this is your answer: give it in order, with the links between people, places "
+                     "and times, and do not list raw facts:\n" + picture + "\n" + about)
         web = look_up(search) if search else []
         if web:
             about += ("\nFound on the web just now for \"%s\". Answer from it when it fits the question: "
@@ -1011,7 +1082,8 @@ class Handler(BaseHTTPRequestHandler):
         for event in events:
             send(event)
         seen = list(dict.fromkeys(host(r["url"]) for r in web))[:4]
-        send({"sources": ["internet: " + res.model] + (["web: " + ", ".join(seen)] if seen else []),
+        mine = ["memory: %d facts" % len(known)] if known else []
+        send({"sources": mine + ["internet: " + res.model] + (["web: " + ", ".join(seen)] if seen else []),
               "web": pages(web)})
         # Only the text of the answer is passed on, without the source marks
         # of a web search. A mark can come in parts, so an open one is held.
@@ -1104,8 +1176,9 @@ class Handler(BaseHTTPRequestHandler):
         # the file, also when it looks like a general one.
         if sorted_ and not found and (not sorted_["personal"] or share):
             mine = memory.core() if share else []
+            kept = profile() if share and sorted_["personal"] else None
             if self.remote(conf, turns, mine + [f for f in known if f not in mine] if share else [],
-                           events, after, sorted_["search"], rich):
+                           events, after, sorted_["search"], rich, kept["text"] if kept else ""):
                 return
         # Without a model on the internet, a question about the world gets
         # the search results as they are: better than a guess of the small
@@ -1176,6 +1249,8 @@ class Handler(BaseHTTPRequestHandler):
                                            for f in memory.facts()], "groups": memory.groups()})
             elif self.path == "/docs":
                 self.reply(200, {"docs": docs.listing()})
+            elif self.path == "/profile":
+                self.reply(200, profile() or {"text": "", "facts": 0, "at": 0})
             elif self.path == "/stats":
                 self.reply(200, stats())
             elif self.path == "/limits":
@@ -1208,6 +1283,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(200, {"forgotten": memory.forget(req["forget"])})
                 else:
                     self.reply(400, {"error": "add, edit or forget"})
+            elif self.path == "/profile":
+                # Make the profile again, now.
+                self.reply(200, {"built": build_profile(remote_settings(), True), "profile": profile()})
             elif self.path == "/upload":
                 self.upload()
             elif self.path == "/docs":

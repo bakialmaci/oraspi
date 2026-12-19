@@ -529,12 +529,23 @@ The files are never sent. The sorting also fills the memory, on the board:
   with all facts by group. Change a line and press Enter, move it to another
   group, remove it, search, or add a note of your own (an account, an
   address). A group can be one of your own: choose "new group...".
+- **One picture.** With `oraspi-llm share on`, a remote model joins the
+  facts into a profile: who you are, the people around you and what you do
+  together, work and study in order of time, daily life, interests, places
+  and plans. It is made again when facts change, shown on top of the panel,
+  and given to the model for every message about you, so an answer tells who
+  and what belongs together and does not list loose facts.
+- **Where it is from.** An answer that used your memory says so: "From your
+  memory, N facts" and "written by MODEL". The facts come from the board;
+  the model only puts them into words.
 - **The page.** Answers on the chat page come as formatted text: lists,
   tables for things that compare, code. Under each answer are the model, the
   web pages it used as links, what went into the memory, and the time it
   took. It fits a phone and follows the light or dark setting of the device.
-  The foot of the panel shows the board live: processor, heat, memory,
-  storage, ping, Wi-Fi signal and how many remote models can be asked.
+  **New chat** starts a conversation with a context of its own; the last
+  three before it stay under **Chats**, kept in the browser. A line at the
+  foot of the page shows the board live: processor, heat, memory, storage,
+  ping, Wi-Fi signal and how many remote models can be asked.
 - **A sign.** Under an answer, `memorized: ...` shows each fact that went
   into the memory with this message.
 - **Nothing lost.** A message with a word for yourself in it (I, my, me...)

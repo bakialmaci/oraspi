@@ -12,7 +12,9 @@
     --bg: #0d1014; --panel: #14181e; --raised: #1b2028; --line: #262d37; --text: #e7ebf0; --soft: #9aa5b3;
     --accent: #5b9dff; --accent-text: #0b1220; --mine: #1d2b44; --good: #53c08a; --bad: #f0796b;
     --shadow: 0 12px 40px rgba(0, 0, 0, .45);
-    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --sans: "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto,
+            "Helvetica Neue", Arial, sans-serif;
+    --serif: "New York", ui-serif, "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Charter, Georgia, serif;
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   }
   @media (prefers-color-scheme: light) {
@@ -24,40 +26,62 @@
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
-  body { background: var(--bg); color: var(--text); font: 16px/1.6 var(--sans); display: flex;
-         flex-direction: column; height: 100dvh; -webkit-text-size-adjust: 100%; overflow: hidden; }
+  body { background: var(--bg); color: var(--text); font: 16px/1.62 var(--sans); display: flex;
+         flex-direction: column; height: 100dvh; -webkit-text-size-adjust: 100%; overflow: hidden;
+         letter-spacing: -.006em; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
   button, input, select, textarea { font: inherit; color: inherit; }
   button { cursor: pointer; }
   svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8;
         stroke-linecap: round; stroke-linejoin: round; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-  header { display: flex; align-items: center; gap: 8px; padding: 10px max(14px, env(safe-area-inset-right)) 10px
-           max(14px, env(safe-area-inset-left)); padding-top: max(10px, env(safe-area-inset-top));
-           border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--bg) 88%, transparent);
-           backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); z-index: 2; }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; letter-spacing: -.01em; margin-right: auto; }
-  .mark { width: 28px; height: 28px; border-radius: 9px; background: linear-gradient(135deg, var(--accent), #8a6bff);
-          display: grid; place-items: center; color: #fff; }
-  .mark svg { width: 16px; height: 16px; stroke-width: 2.2; }
-  .brand small { color: var(--soft); font-weight: 450; font-size: 13px; }
-  .icon { display: inline-flex; align-items: center; gap: 7px; background: transparent; border: 1px solid transparent;
-          border-radius: 10px; padding: 8px 10px; color: var(--soft); font-size: 14px;
-          transition: background .15s, color .15s; }
+  header { display: flex; align-items: center; gap: 2px; padding: 4px max(12px, env(safe-area-inset-right)) 4px
+           max(16px, env(safe-area-inset-left)); padding-top: max(4px, env(safe-area-inset-top)); z-index: 2;
+           background: linear-gradient(var(--bg) 55%, transparent); position: relative; }
+  .brand { font: italic 500 19px/1 var(--serif); letter-spacing: -.01em; margin-right: auto; display: flex;
+           align-items: baseline; gap: 7px; }
+  .brand i { width: 6px; height: 6px; border-radius: 50%; background: var(--good); align-self: center;
+             box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 22%, transparent); transition: background .3s; }
+  .brand i.off { background: var(--bad); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 22%, transparent); }
+  .icon { display: grid; place-items: center; width: 34px; height: 34px; background: transparent; border: 0;
+          border-radius: 10px; color: var(--soft); transition: background .15s, color .15s; }
   .icon:hover { background: var(--raised); color: var(--text); }
+  .icon svg { width: 18px; height: 18px; stroke-width: 1.6; }
 
-  main { flex: 1; overflow-y: auto; overscroll-behavior: contain; scroll-behavior: smooth; }
-  #log { max-width: 780px; margin: 0 auto; padding: 22px 16px 28px; display: flex; flex-direction: column; gap: 22px; }
+  main { flex: 1; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scroll-behavior: smooth;
+         position: relative; }
+  #log { max-width: 780px; margin: 0 auto; padding: 14px 16px 28px; display: flex; flex-direction: column; gap: 22px;
+         min-width: 0; }
+  #log > * { min-width: 0; max-width: 100%; }
 
-  #hello { margin: 9vh 0 0; text-align: center; }
-  #hello h1 { font-size: clamp(26px, 5vw, 34px); line-height: 1.2; margin: 0 0 8px; letter-spacing: -.02em; }
-  #hello p { color: var(--soft); margin: 0 auto 22px; max-width: 46ch; }
-  .ideas { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; text-align: left; }
-  .ideas button { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 13px 15px;
-                  text-align: left; line-height: 1.35; transition: transform .15s, border-color .15s; }
-  .ideas button:hover { border-color: var(--accent); transform: translateY(-1px); }
-  .ideas b { display: block; font-weight: 600; font-size: 15px; }
-  .ideas span { color: var(--soft); font-size: 13.5px; }
+  /* The first screen: a greeting, the day, and what could be asked. */
+  #glow { position: absolute; inset: -20% -10% auto; height: 70%; pointer-events: none; opacity: .55; filter: blur(70px);
+          background: radial-gradient(38% 46% at 28% 40%, color-mix(in srgb, var(--accent) 46%, transparent), transparent 70%),
+                      radial-gradient(34% 42% at 70% 30%, color-mix(in srgb, #b07cff 38%, transparent), transparent 70%),
+                      radial-gradient(30% 40% at 55% 75%, color-mix(in srgb, var(--good) 26%, transparent), transparent 70%);
+          animation: drift 18s ease-in-out infinite alternate; transition: opacity .6s; }
+  body.talk #glow { opacity: 0; }
+  @keyframes drift { to { transform: translate3d(4%, 5%, 0) scale(1.08); } }
+  #hello { position: relative; margin: clamp(18px, 9vh, 96px) 0 0; }
+  #hello .day { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--soft); margin: 0 0 14px; }
+  #hello h1 { font: 400 clamp(34px, 8.5vw, 62px)/1.04 var(--serif); letter-spacing: -.028em; margin: 0; text-wrap: balance; }
+  #hello h1 em { font-style: italic; color: color-mix(in srgb, var(--text) 62%, var(--accent)); }
+  #hello .lede { color: var(--soft); margin: 16px 0 0; max-width: 44ch; font-size: 16.5px; }
+  .figures { display: flex; flex-wrap: wrap; gap: 10px 34px; margin: 30px 0 0; }
+  .figures div { min-width: 0; }
+  .figures b { display: block; font: 400 30px/1 var(--serif); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+  .figures span { color: var(--soft); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; }
+  .ideas { margin: 34px 0 0; border-top: 1px solid var(--line); }
+  .ideas button { display: flex; align-items: baseline; gap: 16px; width: 100%; background: transparent; border: 0;
+                  border-bottom: 1px solid var(--line); padding: 15px 2px; text-align: left; min-width: 0;
+                  transition: padding .2s, color .2s; }
+  .ideas button:hover { padding-left: 10px; }
+  .ideas button:hover b { color: var(--accent); }
+  .ideas small { font: 12px var(--mono); color: var(--soft); flex: none; }
+  .ideas b { font: 400 clamp(18px, 4.6vw, 21px)/1.3 var(--serif); letter-spacing: -.012em; flex: 1; min-width: 0;
+             transition: color .2s; }
+  .ideas span { color: var(--soft); font-size: 13px; flex: none; }
+  .ideas svg { width: 16px; height: 16px; color: var(--soft); align-self: center; }
 
   .turn { display: flex; flex-direction: column; gap: 8px; animation: rise .28s ease-out both; }
   @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
@@ -70,7 +94,8 @@
   .said > :first-child { margin-top: 0; }
   .said > :last-child { margin-bottom: 0; }
   .said p { margin: 0 0 .8em; }
-  .said h1, .said h2, .said h3 { line-height: 1.3; margin: 1.1em 0 .45em; letter-spacing: -.01em; }
+  .said h1, .said h2, .said h3 { font-family: var(--serif); font-weight: 500; line-height: 1.25; margin: 1.1em 0 .45em;
+                                 letter-spacing: -.015em; }
   .said h1 { font-size: 1.3em; } .said h2 { font-size: 1.16em; } .said h3 { font-size: 1.04em; }
   .said ul, .said ol { margin: 0 0 .8em; padding-left: 1.35em; }
   .said li { margin: .25em 0; }
@@ -108,7 +133,7 @@
   .meta button:hover { color: var(--text); }
   .meta button svg { width: 14px; height: 14px; }
 
-  footer { padding: 8px max(14px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom))
+  footer { min-width: 0; padding: 8px max(14px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom))
            max(14px, env(safe-area-inset-left)); }
   #form { max-width: 780px; margin: 0 auto; display: flex; align-items: flex-end; gap: 6px; background: var(--panel);
           border: 1px solid var(--line); border-radius: 22px; padding: 6px 6px 6px 8px; box-shadow: var(--shadow);
@@ -117,7 +142,9 @@
   #form.drop { border-color: var(--accent); border-style: dashed; }
   #text { flex: 1; resize: none; border: 0; outline: 0; background: transparent; padding: 9px 4px; max-height: 38dvh;
           min-height: 42px; line-height: 1.5; }
-  #text::placeholder { color: var(--soft); }
+  #text { scrollbar-width: none; }
+  #text::-webkit-scrollbar { display: none; }
+  #text::placeholder { color: var(--soft); white-space: nowrap; }
   .round { width: 42px; height: 42px; border-radius: 50%; border: 0; display: grid; place-items: center; flex: none;
            background: transparent; color: var(--soft); transition: background .15s, color .15s, transform .1s; }
   .round:hover { background: var(--raised); color: var(--text); }
@@ -157,6 +184,10 @@
   summary svg { width: 15px; height: 15px; color: var(--soft); transition: transform .18s; }
   details[open] summary svg { transform: rotate(90deg); }
   summary span { margin-left: auto; color: var(--soft); font-weight: 450; font-size: 13px; }
+  #profile { margin: 0 0 14px; }
+  #profile .said { padding: 0 14px 6px; font-size: 14.5px; }
+  #profile .said h2 { font-size: 15px; margin: .9em 0 .3em; }
+  #profile .btn { margin: 4px 14px 12px; font-size: 13.5px; padding: 6px 12px; }
   .fact { display: flex; gap: 6px; padding: 0 10px 8px; align-items: center; }
   .fact .field { padding: 6px 9px; font-size: 14.5px; background: var(--panel); }
   .fact select.field { max-width: 104px; font-size: 13.5px; }
@@ -174,24 +205,42 @@
   .dropzone:hover { border-color: var(--accent); color: var(--text); }
   .empty { color: var(--soft); text-align: center; padding: 26px 0; }
 
-  #stats { border-top: 1px solid var(--line); padding: 10px 14px max(10px, env(safe-area-inset-bottom));
-           display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px 10px; background: var(--panel); }
-  .stat { min-width: 0; }
-  .stat small { display: block; color: var(--soft); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
-  .stat b { display: block; font-weight: 600; font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .stat .bar { margin-top: 4px; }
-  .stat .bar i.warm { background: #e0a53a; } .stat .bar i.hot { background: var(--bad); }
+  #stats { display: flex; gap: 6px 22px; justify-content: center; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+           max-width: 100%; margin: 8px auto 0; color: var(--soft); font-size: 12px; white-space: nowrap;
+           font-variant-numeric: tabular-nums; }
+  #stats::-webkit-scrollbar { display: none; }
+  .stat { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+  .stat b { font-weight: 600; color: var(--text); }
+  .stat i { width: 7px; height: 7px; border-radius: 50%; background: var(--good); flex: none; }
+  .stat i.warm { background: #e0a53a; } .stat i.hot { background: var(--bad); }
+
+  #chats { position: fixed; top: calc(42px + env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right));
+           width: min(340px, calc(100% - 24px)); background: var(--panel); border: 1px solid var(--line);
+           border-radius: 16px; box-shadow: var(--shadow); padding: 6px; z-index: 5; animation: rise .16s ease-out both; }
+  #chats[hidden] { display: none; }
+  #chats button { display: block; width: 100%; text-align: left; border: 0; background: transparent; border-radius: 11px;
+                  padding: 9px 11px; }
+  #chats button:hover { background: var(--raised); }
+  #chats button[aria-current=true] { background: var(--raised); }
+  #chats b { display: block; font-weight: 550; font-size: 14.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #chats small { color: var(--soft); font-size: 12.5px; }
+  #chats p { color: var(--soft); font-size: 12.5px; margin: 6px 11px 5px; }
 
   @media (max-width: 600px) {
     body { font-size: 16px; }
-    .brand small, .icon span { display: none; }
-    #log { padding: 16px 13px 22px; gap: 18px; }
+    #log { padding: 10px 14px 22px; gap: 18px; }
+    .ideas span { display: none; }
+    .figures { gap: 10px 26px; }
+    .figures b { font-size: 26px; }
+    .said th, .said td { padding: 7px 10px; }
+    .chip { max-width: 100%; }
+    .meta { font-size: 12px; }
     .turn.you .said { max-width: 92%; }
     .hint { display: none; }
+    #stats { justify-content: flex-start; gap: 6px 16px; }
     .fact { flex-wrap: wrap; }
     .fact input.field { flex: 1 1 100%; }
     .fact select.field { max-width: none; flex: 1; }
-    #hello { margin-top: 4vh; }
   }
   @media (prefers-reduced-motion: reduce) {
     * { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
@@ -199,14 +248,16 @@
 </style>
 </head>
 <body>
-<svg hidden>
+<svg aria-hidden="true" style="position: absolute; width: 0; height: 0; overflow: hidden">
   <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.800-2.2z"/></symbol>
   <symbol id="i-new" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-brain" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></symbol>
   <symbol id="i-clip" viewBox="0 0 24 24"><path d="M20 11.5l-8.200 8.200a5 5 0 0 1-7-7l8.500-8.500a3.300 3.300 0 0 1 4.700 4.700l-8.500 8.500a1.700 1.700 0 0 1-2.400-2.400l7.800-7.800"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
   <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></symbol>
+  <symbol id="i-chats" viewBox="0 0 24 24"><path d="M12 7v5l3 2"/><circle cx="12" cy="12" r="8.500"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
   <symbol id="i-go" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></symbol>
@@ -214,22 +265,21 @@
 </svg>
 
 <header>
-  <div class="brand"><span class="mark"><svg><use href="#i-spark"/></svg></span>oraspi <small>your assistant, on your board</small></div>
-  <button class="icon" id="fresh" type="button" title="Start a new conversation"><svg><use href="#i-new"/></svg><span>New chat</span></button>
-  <button class="icon" id="know" type="button" title="What the assistant knows about you, and your files"><svg><use href="#i-brain"/></svg><span>Memory</span></button>
+  <div class="brand"><i id="alive" title="The board answers"></i>oraspi</div>
+  <button class="icon" id="fresh" type="button" title="New conversation" aria-label="New conversation"><svg><use href="#i-new"/></svg></button>
+  <button class="icon" id="past" type="button" title="Your last conversations" aria-label="Your last conversations"><svg><use href="#i-chats"/></svg></button>
+  <button class="icon" id="know" type="button" title="Memory and files" aria-label="Memory and files"><svg><use href="#i-brain"/></svg></button>
 </header>
 
 <main id="scroll">
+  <div id="glow"></div>
   <div id="log">
     <section id="hello">
-      <h1>What can I do for you?</h1>
-      <p>I answer from the web, from your files and from what you told me about yourself.</p>
-      <div class="ideas">
-        <button type="button" data-ask="What is in the news today?"><b>Today's news</b><span>A short round of the headlines</span></button>
-        <button type="button" data-ask="What do you know about me?"><b>What you know</b><span>The picture you have of me</span></button>
-        <button type="button" data-ask="Plan my evening: something to cook and something to watch."><b>Plan my evening</b><span>Dinner and something to watch</span></button>
-        <button type="button" data-ask="Compare three good options for a weekend trip near me, in a table."><b>Weekend trip</b><span>Three options side by side</span></button>
-      </div>
+      <p class="day" id="day"></p>
+      <h1 id="greet">Good day.</h1>
+      <p class="lede">Ask me anything. I look it up, read your files, and remember what you tell me about yourself.</p>
+      <div class="figures" id="figures"></div>
+      <div class="ideas" id="ideas"></div>
     </section>
   </div>
 </main>
@@ -237,12 +287,13 @@
 <footer>
   <form id="form">
     <button class="round" id="pick" type="button" title="Give the assistant a file of yours: text or PDF"><svg><use href="#i-clip"/></svg></button>
-    <textarea id="text" rows="1" autocomplete="off" autofocus placeholder="Ask anything, or tell me about yourself"></textarea>
+    <textarea id="text" rows="1" autocomplete="off" autofocus placeholder="Ask anything"></textarea>
     <button class="round" id="send" title="Send"><svg><use id="send-icon" href="#i-send"/></svg></button>
     <input id="files" type="file" multiple hidden accept=".pdf,.txt,.md,.markdown,.rst,.org,.csv,.log,text/*">
   </form>
-  <div class="hint">Enter sends, Shift+Enter makes a new line, Esc stops an answer.</div>
+  <div id="stats" title="The board, live"></div>
 </footer>
+<div id="chats" hidden></div>
 
 <div id="shade"></div>
 <aside id="panel" aria-label="Memory and files">
@@ -255,6 +306,11 @@
   </div>
   <div class="page" id="p-memory">
     <p class="lead">What I know about you. Add your own notes (accounts, addresses, anything), change a line and press Enter to keep it.</p>
+    <details id="profile" open>
+      <summary><svg><use href="#i-go"/></svg>Who you are<span id="profile-when"></span></summary>
+      <div class="said" id="profile-text"></div>
+      <button class="btn" id="profile-make" type="button">Put it together again</button>
+    </details>
     <div class="add">
       <input class="field" id="new-text" autocomplete="off" placeholder="A new note about you">
       <select class="field" id="new-group"></select>
@@ -268,7 +324,6 @@
     <button class="dropzone" id="drop" type="button">Choose files, or drop them anywhere on the page</button>
     <div id="docs"></div>
   </div>
-  <div id="stats" title="The board, live"></div>
 </aside>
 
 <script>
@@ -277,6 +332,20 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 const $ = id => document.getElementById(id);
 const log = $("log"), scroll = $("scroll"), text = $("text"), hello = $("hello");
 let turns = [], stop = null;
+
+// The conversations of this browser: the one that is open and the three
+// before it. Each has its own turns, so one never leaks into another.
+const KEPT = 4;
+let chats = [];
+try { chats = JSON.parse(localStorage.getItem("oraspi.chats")) || []; } catch (e) { chats = []; }
+if (!Array.isArray(chats) || !chats.length || !chats.every(c => c && Array.isArray(c.turns))) chats = [{id: Date.now(), turns: []}];
+turns = chats[0].turns;
+
+function keep() {
+  chats[0].turns = turns;
+  chats[0].at = Date.now();
+  try { localStorage.setItem("oraspi.chats", JSON.stringify(chats.slice(0, KEPT))); } catch (e) { /* no room: not kept */ }
+}
 
 function el(tag, cls, content) {
   const e = document.createElement(tag);
@@ -308,6 +377,61 @@ scroll.addEventListener("scroll", () => { follow = scroll.scrollHeight - scroll.
 function down(force) {
   if (force) follow = true;
   if (follow) scroll.scrollTop = scroll.scrollHeight;
+}
+
+// --- The first screen: a greeting by name, the day, and questions that fit
+// what the assistant knows about the owner.
+
+const LONG_DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const LONG_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+                     "October", "November", "December"];
+
+function figure(value, label) {
+  const box = $("figures").appendChild(el("div"));
+  box.appendChild(el("b", "", String(value)));
+  box.appendChild(el("span", "", label));
+}
+
+async function welcome() {
+  const d = new Date(), h = d.getHours();
+  $("day").textContent = LONG_DAYS[d.getDay()] + ", " + d.getDate() + " " + LONG_MONTHS[d.getMonth()];
+  const part = h < 5 ? "Still up" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+  const greet = $("greet");
+  greet.textContent = part + ".";
+  let facts = [], docs = [];
+  try {
+    facts = (await (await api("memory")).json()).facts;
+    docs = (await (await api("docs")).json()).docs.filter(doc => doc.name !== "internet/answers");
+  } catch (e) { /* the greeting stays plain */ }
+  // The name, as the memory holds it.
+  const named = facts.filter(f => f.group === "me").sort((a, b) => a.id - b.id).map(f => f.text.match(/^The user's name is ([A-Za-z][\w'-]*)/)).find(Boolean);
+  if (named) {
+    greet.textContent = part + ", ";
+    greet.appendChild(el("em", "", named[1][0].toUpperCase() + named[1].slice(1)));
+    greet.append(".");
+  }
+  $("figures").textContent = "";
+  figure(facts.length, "things I know about you");
+  figure(docs.length, docs.length === 1 ? "file of yours" : "files of yours");
+  // Subjects the owner comes back to, newest first.
+  const subjects = facts.map(f => f.text.match(/^The user often asks about (.+?)\.?$/)).filter(Boolean)
+                        .map(m => m[1]).filter(t => !/^(self|me|myself)$/.test(t)).reverse().slice(0, 2);
+  const ideas = [["What is in the news today?", "from the web"]];
+  for (const t of subjects) ideas.push(["What is new in " + t + "?", "you often ask"]);
+  ideas.push(["What do you know about me?", "from memory"]);
+  if (docs.length) ideas.push(["Sum up my files in five lines.", "from your files"]);
+  ideas.push(["Plan my evening: something to cook and something to watch.", "for you"]);
+  const box = $("ideas");
+  box.textContent = "";
+  ideas.slice(0, 5).forEach(([ask_, why], n) => {
+    const b = box.appendChild(el("button"));
+    b.type = "button";
+    b.appendChild(el("small", "", String(n + 1).padStart(2, "0")));
+    b.appendChild(el("b", "", ask_));
+    b.appendChild(el("span", "", why));
+    b.appendChild(icon("arrow"));
+    b.addEventListener("click", () => { if (!stop) ask(ask_); });
+  });
 }
 
 // --- Markdown to elements. Text is only ever set as text, never as HTML.
@@ -408,6 +532,7 @@ function render(parent, source) {
 
 function note(s, bad) {
   hello.hidden = true;
+  document.body.classList.add("talk");
   const n = log.appendChild(el("div", "turn note", s));
   if (bad) n.style.color = "var(--bad)";
   down(true);
@@ -427,23 +552,70 @@ function busy(on) {
   $("send").title = on ? "Stop" : "Send";
 }
 
+// The line under an answer: what was kept, where it is from, how long it took.
+function drawMeta(turn, answer, info) {
+  const meta = turn.appendChild(el("div", "meta"));
+  if (info.failed) meta.appendChild(chip(info.failed, "", "bad"));
+  for (const fact of info.memorized || []) meta.appendChild(chip("Memorized: " + fact, "check", "kept"));
+  // Where the answer is from, and which model put it into words.
+  for (const s of (info.sources || []).filter(s => !s.startsWith("web: "))) {
+    if (s.startsWith("memory: ")) meta.appendChild(chip("From your memory, " + s.slice(8), "brain", "kept"));
+    else if (s.startsWith("internet: ")) meta.appendChild(chip("written by " + s.slice(10)));
+    else meta.appendChild(chip("From " + s, "clip"));
+  }
+  for (const w of info.web || []) meta.appendChild(chip(w.host, "link", "", w.url)).title = w.title;
+  if (info.took) meta.appendChild(el("span", "", info.took));
+  if (answer) {
+    const copy = meta.appendChild(el("button"));
+    copy.type = "button";
+    copy.append(icon("copy"), "Copy");
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(answer); copy.lastChild.textContent = "Copied"; }
+      catch (e) { copy.lastChild.textContent = "Select the text to copy"; }
+      setTimeout(() => { copy.lastChild.textContent = "Copy"; }, 1600);
+    });
+  }
+}
+
+function drawUser(msg) {
+  log.appendChild(el("div", "turn you")).appendChild(el("div", "said", msg));
+}
+
+// Show a kept conversation again.
+function redraw() {
+  for (const t of [...log.querySelectorAll(".turn")]) t.remove();
+  hello.hidden = turns.length > 0;
+  document.body.classList.toggle("talk", turns.length > 0);
+  if (!turns.length) welcome();
+  for (const t of turns) {
+    if (t.role === "user") { drawUser(t.content); continue; }
+    const turn = log.appendChild(el("div", "turn ai"));
+    render(turn.appendChild(el("div", "said")), t.content);
+    drawMeta(turn, t.content, t.info || {});
+  }
+  down(true);
+}
+
 async function ask(msg) {
   hello.hidden = true;
+  document.body.classList.add("talk");
   turns.push({role: "user", content: msg, time: now()});
-  log.appendChild(el("div", "turn you")).appendChild(el("div", "said", msg));
+  drawUser(msg);
   const turn = log.appendChild(el("div", "turn ai"));
   const out = turn.appendChild(el("div", "said"));
   const wait = out.appendChild(el("span", "wait"));
   wait.append(el("i"), el("i"), el("i"));
   down(true);
-  const start = Date.now();
+  const start = Date.now(), mine = turns;
   let answer = "", timings = null, sources = null, web = [], memorized = [], failed = "", drawn = false;
   // Draw at most once for each frame, however fast the words come.
-  const draw = () => { drawn = false; render(out, answer); down(); };
-  stop = new AbortController();
+  const draw = () => { drawn = false; if (turns === mine) { render(out, answer); down(); } };
+  const halt = stop = new AbortController();
   busy(true);
   try {
-    const res = await api("chat", {messages: turns, rich: true}, stop.signal);
+    // Only what the assistant needs: not the notes kept for the page.
+    const sent = mine.map(t => ({role: t.role, content: t.content, time: t.time}));
+    const res = await api("chat", {messages: sent, rich: true}, halt.signal);
     if (!res.ok) throw new Error("the server answered " + res.status);
     const reader = res.body.getReader(), dec = new TextDecoder();
     let buf = "";
@@ -467,44 +639,82 @@ async function ask(msg) {
   } catch (e) {
     failed = e.name === "AbortError" ? "stopped" : e.message;
   }
-  stop = null;
-  busy(false);
-  if (answer) { render(out, answer); turns.push({role: "assistant", content: answer}); }
-  else { out.remove(); turns.pop(); }
-
-  const meta = turn.appendChild(el("div", "meta"));
-  if (failed) meta.appendChild(chip(failed, "", "bad"));
-  for (const fact of memorized) meta.appendChild(chip("Memorized: " + fact, "check", "kept"));
-  const from = (sources || []).filter(s => !s.startsWith("web: ")).map(s => s.replace(/^internet: /, ""));
-  for (const s of from) meta.appendChild(chip(s));
-  for (const w of web) meta.appendChild(chip(w.host, "link", "", w.url)).title = w.title;
+  // Another conversation may have been opened meanwhile, with its own answer.
+  if (stop === halt) { stop = null; busy(false); }
   let took = ((Date.now() - start) / 1000).toFixed(1) + " s";
   if (timings) took = timings.predicted_per_second.toFixed(1) + " tokens/s, " + took;
-  meta.appendChild(el("span", "", took));
-  if (answer) {
-    const copy = meta.appendChild(el("button"));
-    copy.type = "button";
-    copy.append(icon("copy"), "Copy");
-    copy.addEventListener("click", async () => {
-      try { await navigator.clipboard.writeText(answer); copy.lastChild.textContent = "Copied"; }
-      catch (e) { copy.lastChild.textContent = "Select the text to copy"; }
-      setTimeout(() => { copy.lastChild.textContent = "Copy"; }, 1600);
-    });
-  }
+  const info = {failed, memorized, sources, web, took};
+  // The answer belongs to the conversation it was asked in, also when
+  // another one was opened meanwhile.
+  if (answer) mine.push({role: "assistant", content: answer, info}); else mine.pop();
   // Keep the conversation inside the context of the model on the board.
-  if (timings && (timings.prompt_n || 0) + (timings.cache_n || 0) + timings.predicted_n > 2700 && turns.length > 2) {
-    turns = turns.slice(Math.floor(turns.length / 4) * 2);
-    note("The conversation got long: the oldest turns were dropped.");
+  let cutOff = false;
+  if (timings && (timings.prompt_n || 0) + (timings.cache_n || 0) + timings.predicted_n > 2700 && mine.length > 2) {
+    mine.splice(0, Math.floor(mine.length / 4) * 2);
+    cutOff = true;
   }
+  if (turns !== mine) return keepAll();
+  if (answer) render(out, answer); else out.remove();
+  drawMeta(turn, answer, info);
+  if (cutOff) note("The conversation got long: the oldest turns were dropped.");
+  keep();
   down();
 }
 
+function keepAll() {
+  try { localStorage.setItem("oraspi.chats", JSON.stringify(chats.slice(0, KEPT))); } catch (e) { /* not kept */ }
+}
+
+// A new conversation. The one before stays in the list, the oldest goes.
 function fresh() {
-  if (stop) stop.abort();
-  turns = [];
-  for (const t of [...log.querySelectorAll(".turn")]) t.remove();
-  hello.hidden = false;
+  // An answer that is still being written goes on, into its own conversation.
+  stop = null;
+  busy(false);
+  $("chats").hidden = true;
+  if (turns.length) {
+    chats.unshift({id: Date.now(), turns: []});
+    chats = chats.slice(0, KEPT);
+    turns = chats[0].turns;
+    keepAll();
+  }
+  redraw();
   text.focus();
+}
+
+function openChat(id) {
+  stop = null;
+  busy(false);
+  const at = chats.findIndex(c => c.id === id);
+  if (at < 0) return;
+  // Empty ones are not worth a place in the list.
+  const chosen = chats[at];
+  chats = [chosen].concat(chats.filter(c => c !== chosen && c.turns.length));
+  turns = chosen.turns;
+  keepAll();
+  $("chats").hidden = true;
+  redraw();
+}
+
+function ago(at) {
+  const min = Math.round((Date.now() - (at || Date.now())) / 60000);
+  return min < 1 ? "just now" : min < 60 ? min + " min ago" : min < 1440 ? Math.round(min / 60) + " h ago"
+       : Math.round(min / 1440) + " d ago";
+}
+
+function listChats() {
+  const box = $("chats");
+  box.textContent = "";
+  const shown = chats.filter(c => c.turns.length);
+  box.appendChild(el("p", "", shown.length ? "Your last conversations, kept in this browser" : "No conversations yet."));
+  for (const c of shown) {
+    const b = box.appendChild(el("button"));
+    b.type = "button";
+    b.setAttribute("aria-current", c.turns === turns);
+    b.appendChild(el("b", "", (c.turns.find(t => t.role === "user") || {content: "Conversation"}).content));
+    b.appendChild(el("small", "", Math.ceil(c.turns.length / 2) + " questions, " + ago(c.at)));
+    b.addEventListener("click", () => openChat(c.id));
+  }
+  box.hidden = !box.hidden;
 }
 
 // --- Your own files: text and PDF
@@ -613,7 +823,29 @@ function drawMemory() {
   if (!list.firstChild) list.appendChild(el("div", "empty", got.facts.length ? "Nothing fits the search." : "Nothing yet. Tell me about yourself."));
 }
 
+// The picture of the owner that the assistant made from the facts.
+function drawProfile(p) {
+  const box = $("profile-text");
+  if (p && p.text) render(box, p.text);
+  else box.textContent = "Not made yet. It needs a model on the internet that may see the memory (oraspi-llm share on).";
+  $("profile-when").textContent = p && p.at ? "from " + p.facts + " facts, " + ago(p.at * 1000) : "";
+}
+
+async function showProfile(make) {
+  const button = $("profile-make");
+  try {
+    if (make) {
+      button.disabled = true;
+      button.textContent = "Putting it together...";
+      drawProfile((await (await api("profile", {rebuild: true})).json()).profile);
+    } else drawProfile(await (await api("profile")).json());
+  } catch (e) { $("profile-text").textContent = e.message; }
+  button.disabled = false;
+  button.textContent = "Put it together again";
+}
+
 async function showMemory() {
+  showProfile(false);
   try { got = await (await api("memory")).json(); }
   catch (e) { list.textContent = ""; list.appendChild(el("div", "empty", e.message)); return; }
   if (!got.groups.includes(target)) got.groups.push(target);
@@ -636,22 +868,20 @@ function tab(page) {
   if (page === "p-files") showFiles(); else showMemory();
 }
 
-// --- The board, live, while the panel is open
+// --- The board, live, in one line at the foot of the page
 
 const gauges = {};
 function gauge(key, label, value, share) {
   let g = gauges[key];
   if (!g) {
-    const box = $("stats").appendChild(el("div", "stat"));
-    box.appendChild(el("small", "", label));
-    g = gauges[key] = {value: box.appendChild(el("b")), bar: box.appendChild(el("div", "bar")).appendChild(el("i"))};
+    const box = $("stats").appendChild(el("span", "stat"));
+    g = gauges[key] = {dot: box.appendChild(el("i"))};
+    box.append(label + " ");
+    g.value = box.appendChild(el("b"));
   }
   g.value.textContent = value;
-  g.bar.parentNode.hidden = share === undefined;
-  if (share !== undefined) {
-    g.bar.style.width = Math.max(2, Math.min(100, share)) + "%";
-    g.bar.className = share > 85 ? "hot" : share > 65 ? "warm" : "";
-  }
+  g.dot.hidden = share === undefined;
+  g.dot.className = share > 85 ? "hot" : share > 65 ? "warm" : "";
 }
 
 function span(seconds) {
@@ -659,31 +889,33 @@ function span(seconds) {
   return d ? d + " d " + h + " h" : h ? h + " h " + m + " min" : m + " min";
 }
 
-let watching = 0;
 async function watch() {
-  if (!document.body.classList.contains("open") || document.hidden) return;
+  if (document.hidden) return;
   try {
     const start = performance.now(), s = await (await api("stats")).json(), ping = Math.round(performance.now() - start);
-    if (s.cpu !== undefined) gauge("cpu", "Processor", s.cpu + " %", s.cpu);
+    if (s.cpu !== undefined) gauge("cpu", "CPU", s.cpu + " %", s.cpu);
     if (s.temp !== undefined) gauge("temp", "Heat", s.temp.toFixed(1) + " C", (s.temp - 30) * 100 / 55);
     if (s.ram_total) gauge("ram", "Memory", s.ram_used + " / " + s.ram_total + " MB", 100 * s.ram_used / s.ram_total);
-    if (s.disk_total) gauge("disk", "Storage", s.disk_used + " / " + s.disk_total + " MB", 100 * s.disk_used / s.disk_total);
-    gauge("ping", "Ping", ping + " ms", Math.min(100, ping / 3));
+    if (s.disk_total) gauge("disk", "Storage", (s.disk_used / 1024).toFixed(1) + " / " + (s.disk_total / 1024).toFixed(1) + " GB",
+                            100 * s.disk_used / s.disk_total);
+    gauge("ping", "Ping", ping + " ms", ping / 3);
     if (s.wifi !== undefined) gauge("wifi", "Wi-Fi", s.wifi + " dBm", 100 - Math.min(100, Math.max(0, 2 * (s.wifi + 100))));
-    gauge("models", "Models ready", s.models_ready + " of " + s.models);
-    if (s.uptime !== undefined) gauge("up", "Running for", span(s.uptime));
+    gauge("models", "Models", s.models_ready + " of " + s.models + " ready", s.models ? 100 - 100 * s.models_ready / s.models : 100);
+    if (s.facts !== undefined) gauge("facts", "Facts", String(s.facts));
+    if (s.uptime !== undefined) gauge("up", "Up", span(s.uptime));
+    $("alive").className = "";
   } catch (e) {
     gauge("ping", "Ping", "no answer", 100);
+    $("alive").className = "off";
   }
 }
+watch();
+setInterval(watch, 3000);
+document.addEventListener("visibilitychange", watch);
 
 function drawer(on, page) {
   document.body.classList.toggle("open", on);
-  clearInterval(watching);
-  if (!on) return;
-  tab(page || "p-memory");
-  watch();
-  watching = setInterval(watch, 2500);
+  if (on) tab(page || "p-memory");
 }
 
 // --- Wiring
@@ -695,8 +927,11 @@ for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("c
 $("new-add").addEventListener("click", addNote);
 $("new-text").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addNote(); } });
 $("find").addEventListener("input", drawMemory);
+$("profile-make").addEventListener("click", () => showProfile(true));
 $("fresh").addEventListener("click", fresh);
-for (const b of document.querySelectorAll(".ideas button")) b.addEventListener("click", () => { if (!stop) ask(b.dataset.ask); });
+$("past").addEventListener("click", e => { e.stopPropagation(); listChats(); });
+document.addEventListener("click", e => { if (!$("chats").contains(e.target)) $("chats").hidden = true; });
+redraw();
 
 const picker = $("files");
 $("pick").addEventListener("click", () => picker.click());
@@ -725,7 +960,8 @@ $("form").addEventListener("submit", e => {
   if (msg === "/new") fresh();
   else if (msg === "/memory") drawer(true, "p-memory");
   else if (msg === "/files") drawer(true, "p-files");
-  else if (msg === "/help") note("/new starts a new conversation. /memory and /files open the panel.\n" +
+  else if (msg === "/help") note("/new starts a new conversation, the last three stay under Chats.\n" +
+                                 "/memory and /files open the panel.\n" +
                                  "\"remember that ...\" keeps a note as you wrote it.");
   else if (msg.startsWith("/")) note("Unknown command. /help lists the commands.");
   else ask(msg);
