@@ -190,16 +190,30 @@ asking it. It keeps the address that worked in `.oraspi-board`. When the
 address changes later, it looks again. The computer must be on the same
 network as the board.
 
-The board lets in the SSH key from `.env` at build time. To use a second
-computer, run `./oraspi ssh` on it: it finds the board and prints one line
-with its own public key. Run that line once on the first computer:
+The board lets in SSH keys only, at first the one from `.env` at build time.
+A second computer on the same network sets itself up. Set a password for the
+board once, on a computer that can log in:
 
 ```sh
-./oraspi key add 'ssh-ed25519 AAAA... name'
+./oraspi key password
 ```
 
-From then on the second computer logs in too. The key is kept on the data
-partition, so updates do not lose it. `./oraspi key list` shows the keys. `./oraspi find` prints the address, for `ssh root@ADDRESS`,
+Then, on any other computer, the same command as always is enough:
+
+```sh
+./oraspi ssh
+```
+
+It finds the board, makes an SSH key when the computer has none, asks for
+the password of the board and logs in. From then on that computer logs in
+with its key, without a question. The password is not sent over the
+network: the computer sends a proof made from it (`oraspi-pair`, port 8022),
+and five wrong tries close the door for 10 minutes. Without a password no
+computer can add itself.
+
+`./oraspi key list` shows the keys the board lets in, `./oraspi key remove N`
+takes one off, and `./oraspi key add 'KEY'` adds one by hand. Added keys are
+kept on the data partition, so updates do not lose them. `./oraspi find` prints the address, for `ssh root@ADDRESS`,
 `scp` or a browser. The examples below show `192.168.1.23`: yours is
 different.
 
@@ -283,7 +297,8 @@ error: The update was not kept. The board runs the previous system.
 | `./oraspi ai learn PATH` | Give the assistant a text file, a PDF or a folder. Run again to bring it up to date. |
 | `./oraspi ai docs` | List the learned files. `./oraspi ai unlearn NAME` removes one. |
 | `./oraspi ssh` | Log in to the board as `root`. It finds the board like `ai` does. |
-| `./oraspi key` | Show the public SSH key of this computer. `./oraspi key add 'KEY'` lets the computer with that key log in. `./oraspi key list` shows who can. |
+| `./oraspi key password` | Set the password with which a new computer adds itself: there, `./oraspi ssh` asks for it once. |
+| `./oraspi key list` | The SSH keys the board lets in. `./oraspi key remove N` takes one off, `./oraspi key add 'KEY'` adds one by hand. |
 | `scripts/flash.sh` | List the removable disks (Linux). |
 | `scripts/flash.sh /dev/sdX` | Write `out/oraspi-raspberrypi3-64.wic.xz` to the card. |
 | `scripts/flash.sh /dev/sdX FILE` | Write another image (`.wic.xz` or `.wic`). |
@@ -764,8 +779,14 @@ small C program that sets the `tryboot` flag. No other package is installed.
 ## Security
 
 - SSH accepts keys only. Password login over SSH is off.
-- Only SSH (TCP port 22) accepts connections from the network. Check with
-  `netstat -ltnup`. The DHCP and NTP clients only send requests.
+- SSH (TCP port 22) and the pairing service (TCP port 8022) accept
+  connections from the network. Check with `netstat -ltnup`. The DHCP and
+  NTP clients only send requests.
+- The pairing service runs as root and does one thing: it adds an SSH key
+  for a computer that proves it knows the password of the board. Until
+  `./oraspi key password` sets one, it accepts nothing. Choose a long
+  password: it is all that stands between the local network and a root
+  login.
 - The model server and the assistant listen on 127.0.0.1 only and run as
   their own user, not as root. Reach them from another computer through an SSH
   tunnel. Only `oraspi-llm lan on` opens the assistant to the local network:

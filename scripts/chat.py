@@ -10,6 +10,12 @@
     ./oraspi key             show the public SSH key of this computer
     ./oraspi key add 'KEY'   let the computer with that key log in to the board
     ./oraspi key list        the keys that the board lets in
+    ./oraspi key remove N    take key number N off the board
+    ./oraspi key password    set the password with which a new computer adds itself
+
+A computer that is new to the board needs nothing else: "./oraspi ssh" finds
+the board, makes an SSH key when there is none, asks for the password of the
+board and logs in.
 
 BOARD is an address, for example 192.168.1.50. Without BOARD the script uses
 ORASPI_BOARD, then the address that worked last time (kept in .oraspi-board),
@@ -24,8 +30,10 @@ on the board and closes it at the end. Extra ssh options can be set in
 ORASPI_SSH_OPTS. Only the Python standard library is used.
 """
 from concurrent.futures import ThreadPoolExecutor
+import getpass
 import json
 import hashlib
+import hmac
 import os
 import re
 import shlex
@@ -63,6 +71,7 @@ HELP = """  /new        start a new conversation
 # A board that is new to this computer is trusted the first time, without a
 # question. A board whose key changed later is still refused.
 TRUST = ["-o", "StrictHostKeyChecking=accept-new"]
+PAIR_PORT = int(os.environ.get("ORASPI_PAIR_PORT", "8022"))
 
 COLOR = sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb"
 
@@ -107,21 +116,66 @@ def my_key():
     return ""
 
 
+def pair(board, key, word):
+    """Hand this computer's public key to the board, with a proof that the
+    owner knows the password of the board. The password itself is not sent.
+    Returns "" when the board took the key, else what went wrong."""
+    try:
+        with socket.create_connection((board, PAIR_PORT), timeout=10) as s:
+            lines = s.makefile("r")
+            first = json.loads(lines.readline())
+            if "error" in first:
+                return first["error"]
+            made = hashlib.pbkdf2_hmac("sha256", word.encode(), bytes.fromhex(first["salt"]), int(first["rounds"]))
+            proof = hmac.new(made, (first["nonce"] + key).encode(), hashlib.sha256).hexdigest()
+            s.sendall(json.dumps({"key": key, "proof": proof}).encode() + b"\n")
+            return json.loads(lines.readline()).get("error", "")
+    except (OSError, ValueError, KeyError, TypeError):
+        return "the board does not answer on the pairing port"
+
+
 def let_in(board):
-    """Stop with what to do when the board does not let this computer in."""
-    run = subprocess.run(ssh_base(board) + ["true"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    """Make sure that the board lets this computer in. A computer that is
+    new to the board is set up here, with questions: an SSH key is made when
+    there is none, and the board takes it for the password of the board."""
+    def try_login():
+        return subprocess.run(ssh_base(board) + ["true"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+    run = try_login()
     if run.returncode == 0:
         return
     if "Permission denied" not in run.stderr:
         die(run.stderr.strip() or f"cannot log in to {board}")
+    if not sys.stdin.isatty():
+        die(f"the board at {board} does not know this computer yet. Run once by hand: oraspi ssh")
+    print(f"  The board at {board} is found. It does not know this computer yet.")
     key = my_key()
     if not key:
-        die(f"the board at {board} is found, but this computer has no SSH key. Make one with:\n"
-            "  ssh-keygen -t ed25519\nand run this command again.")
-    die(f"the board at {board} is found, but it does not know this computer yet.\n"
-        "On the computer that built the image (it can log in), run this once:\n\n"
-        f"  ./oraspi key add '{key}'\n\n"
-        "Then run this command here again. The line is this computer's public key: it is safe to copy.")
+        if input("  This computer has no SSH key. Make one now? [Y/n] ").strip().lower() not in ("", "y", "yes"):
+            die("no SSH key, no login")
+        path = os.path.join(os.path.expanduser("~"), ".ssh", "id_ed25519")
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        made = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "oraspi", "-f", path])
+        key = my_key()
+        if made.returncode != 0 or not key:
+            die("the key could not be made. Try: ssh-keygen -t ed25519")
+        print("  Made " + path)
+    for _ in range(3):
+        word = getpass.getpass("  Password of the board (not shown): ")
+        if not word:
+            break
+        error = pair(board, key, word)
+        if not error:
+            if try_login().returncode == 0:
+                print("  This computer can log in from now on.")
+                return
+            die("the board took the key, but the login still fails. Is ORASPI_SSH_OPTS set to another key?")
+        print("  " + error[0].upper() + error[1:] + ".")
+        if error != "wrong password":
+            break
+    die("this computer is not let in. On a computer that can log in, set the password with\n"
+        "  ./oraspi key password\nor add this computer there with\n"
+        f"  ./oraspi key add '{key}'")
 
 
 def is_board(host):
@@ -438,7 +492,8 @@ def remember(board):
 def main():
     usage = ("usage: oraspi ai [BOARD] | oraspi ai learn PATH... | oraspi ai docs | oraspi ai unlearn NAME\n"
              "       oraspi ai lan on|off | oraspi ssh [BOARD] | oraspi find\n"
-             "       oraspi key | oraspi key add 'PUBLIC KEY' | oraspi key list")
+             "       oraspi key | oraspi key add 'PUBLIC KEY' | oraspi key list | oraspi key remove N\n"
+             "       oraspi key password")
     mode, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("", [])
     lan = files = None
     if mode == "ai" and args[:1] == ["lan"]:
@@ -458,12 +513,22 @@ def main():
             print("This computer's public key. On a computer that can log in to the board, run:\n")
             print(f"  ./oraspi key add '{key}'")
             return
-        if args[0] not in ("add", "list") or (args[0] == "add") != (len(args) == 2):
+        if args[0] not in ("add", "list", "remove", "password") or \
+                (args[0] in ("add", "remove")) != (len(args) == 2) or (args[0] == "remove" and not args[1].isdigit()):
             die(usage)
         board = os.environ.get("ORASPI_BOARD") or find_board()
         let_in(board)
-        run = subprocess.run(ssh_base(board) + ["oraspi-llm key " + args[0]],
-                             input=args[1] + "\n" if args[0] == "add" else "", text=True)
+        sent = ""
+        if args[0] == "add":
+            sent = args[1] + "\n"
+        elif args[0] == "password":
+            # Asked for here, so it is in no command line and no history.
+            sent = getpass.getpass("  New password of the board, 8 characters or more (not shown): ")
+            if sent != getpass.getpass("  Once more: "):
+                die("the two are not the same")
+            sent += "\n"
+        run = subprocess.run(ssh_base(board) + ["oraspi-llm key " + " ".join(args[:1] + args[1:] * (args[0] == "remove"))],
+                             input=sent, text=True)
         sys.exit(run.returncode)
     if mode not in ("ai", "ssh", "find") or len(args) > 1 or (args and args[0].startswith("-")):
         die(usage)
@@ -482,6 +547,7 @@ def main():
         let_in(board)
         opts = shlex.split(os.environ.get("ORASPI_SSH_OPTS", ""))
         os.execvp("ssh", ["ssh", *opts, *TRUST, f"root@{board}"])
+    let_in(board)
     if lan:
         run = subprocess.run(ssh_base(board) + [f"oraspi-llm {lan}"], stdin=subprocess.DEVNULL)
         sys.exit(run.returncode)

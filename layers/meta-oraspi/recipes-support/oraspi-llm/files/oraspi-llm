@@ -21,8 +21,11 @@
 #                                   more services beside the first one. A service
 #                                   that has no requests left rests, and the next
 #                                   one is asked. "main" is the first service.
-#   key add | list                  let one more computer log in: its public SSH
+#   key add | list | remove N | password
+#                                   let one more computer log in: its public SSH
 #                                   key on standard input. Kept over updates.
+#                                   With a password set, a new computer adds its
+#                                   own key by proving that it knows it.
 #   remote URL MODEL [TOOL [ROUTER]] | off
 #                                   use a bigger model on the internet for messages
 #                                   that are not about the owner. TOOL is a tool
@@ -354,7 +357,32 @@ cmd_key() {
         awk 'NF { print NR ". " $1 " " ($3 ? $3 : "(no name)") }' $LOGIN
         ;;
     apply) keys_apply ;;
-    *) die "usage: oraspi-llm key add (the key on standard input) | list" ;;
+    remove)
+        # By its number in the list. The last key stays: without one nobody
+        # can log in.
+        n=${2:-}
+        case "$n" in "" | *[!0-9]*) die "usage: oraspi-llm key remove NUMBER (see: oraspi-llm key list)" ;; esac
+        [ "$(awk 'NF' $LOGIN | wc -l)" -gt 1 ] || die "this is the only key: it stays"
+        body=$(awk -v n="$n" 'NF { i++; if (i == n) print $2 }' $LOGIN)
+        [ -n "$body" ] || die "there is no key with the number $n"
+        for f in $LOGIN $KEYS; do
+            [ -f "$f" ] || continue
+            awk -v body="$body" '$2 != body' "$f" > "$f.new"
+            chmod 600 "$f.new"
+            mv "$f.new" "$f"
+        done
+        sync
+        echo "Key $n is removed."
+        ;;
+    password)
+        # The password that lets a new computer add its own key (oraspi-pair).
+        mkdir -p $DATA/ssh
+        chmod 700 $DATA/ssh
+        /usr/sbin/oraspi-pair password || die "the password was not set"
+        sync
+        echo "The password is set. A new computer on the network can now run: oraspi ssh"
+        ;;
+    *) die "usage: oraspi-llm key add (the key on standard input) | list | remove NUMBER | password (on standard input)" ;;
     esac
 }
 

@@ -10,6 +10,8 @@
 #   llama-server   the model, on 127.0.0.1:8080
 #   oraspi-brain   the assistant and its chat page, on 127.0.0.1:8081
 #   oraspi-osint   the web search for the assistant, on 127.0.0.1:8082
+# And as root, also without a model:
+#   oraspi-pair    lets a new computer add its SSH key with the password, on port 8022
 # oraspi-keep runs each of them and starts it again when it stops. The
 # assistant and the search are also started again when they do not answer.
 # After "oraspi-llm lan on", oraspi-brain also serves HTTPS on port 443 and
@@ -24,6 +26,7 @@ NAMES_PID=/run/oraspi-names.pid
 OSINT=/usr/sbin/oraspi-osint
 OSINT_PID=/run/oraspi-osint.pid
 KEEP=/usr/sbin/oraspi-keep
+PAIR_PID=/run/oraspi-pair.pid
 
 # Stop the program of a pid file and wait for its exit, so a new one finds
 # the port free.
@@ -42,6 +45,7 @@ stop() {
     stop_one $BRAIN_PID oraspi-brain
     stop_one $OSINT_PID oraspi-osint
     stop_one $PIDFILE llama-server
+    stop_one $PAIR_PID oraspi-pair
 }
 
 case "$1" in
@@ -49,6 +53,8 @@ start)
     /usr/sbin/oraspi-llm mount
     # SSH keys of more computers, kept on the data partition.
     /usr/sbin/oraspi-llm key apply 2> /dev/null || true
+    # Lets a new computer that knows the password add its SSH key. As root.
+    start-stop-daemon -S -q -b -m -p $PAIR_PID -x $KEEP -- - /usr/sbin/oraspi-pair
     [ -f $MODEL ] || exit 0
     # The model is read into RAM once (no swap, so it stays there). Two slots
     # of 4096 tokens: one for the chat, one for the assistant's own work. The

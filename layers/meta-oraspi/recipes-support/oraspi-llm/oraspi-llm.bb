@@ -2,7 +2,7 @@ SUMMARY = "oraspi local language model and assistant, model and memory in /data"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
-SRC_URI = "file://oraspi-llm file://oraspi-llm.init file://oraspi-brain file://oraspi-osint file://oraspi-keep \
+SRC_URI = "file://oraspi-llm file://oraspi-llm.init file://oraspi-brain file://oraspi-osint file://oraspi-keep file://oraspi-pair \
            file://oraspi-datapart.c file://oraspi-names.c file://index.html"
 S = "${UNPACKDIR}"
 
@@ -30,6 +30,7 @@ do_install() {
     install -D -m 0755 ${S}/oraspi-brain ${D}${sbindir}/oraspi-brain
     install -D -m 0755 ${S}/oraspi-osint ${D}${sbindir}/oraspi-osint
     install -D -m 0755 ${S}/oraspi-keep ${D}${sbindir}/oraspi-keep
+    install -D -m 0755 ${S}/oraspi-pair ${D}${sbindir}/oraspi-pair
     install -D -m 0755 oraspi-datapart ${D}${sbindir}/oraspi-datapart
     install -D -m 0755 oraspi-names ${D}${sbindir}/oraspi-names
     install -D -m 0755 ${S}/oraspi-llm.init ${D}${sysconfdir}/init.d/oraspi-llm

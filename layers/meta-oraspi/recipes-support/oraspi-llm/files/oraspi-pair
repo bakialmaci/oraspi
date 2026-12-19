@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""oraspi-pair: lets a new computer on the local network log in to the board.
+
+The board lets in SSH keys only. A new computer proves that its owner knows
+the password of the board and hands over its public SSH key; from then on it
+logs in with that key. "oraspi ssh" does this by itself.
+
+The password never goes over the network. The board keeps a key made from
+it (PBKDF2), sends a random number, and the computer answers with a proof
+made from both and from its SSH key (HMAC-SHA256). After 5 wrong proofs
+nothing is accepted for 10 minutes.
+
+Without a password ("oraspi key password") nothing is accepted at all.
+
+It runs as root, because it adds a key for root, so it does little: one
+short line in, one out, on port 8022.
+"""
+import hashlib
+import hmac
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+
+FILE = os.environ.get("ORASPI_PAIR_FILE", "/data/ssh/pair")
+ADD = os.environ.get("ORASPI_PAIR_ADD", "/usr/sbin/oraspi-llm key add").split()
+PORT = int(os.environ.get("ORASPI_PAIR_PORT", "8022"))
+ROUNDS = 200000
+KEY = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) AAAA[A-Za-z0-9+/=]{40,1000}( [A-Za-z0-9@._-]{1,80})?$")
+wrong = []
+
+
+def set_password():
+    """Read a password from standard input and keep the key made from it."""
+    word = sys.stdin.readline().rstrip("\n")
+    if len(word) < 8:
+        sys.exit("the password needs 8 characters or more")
+    salt = os.urandom(16)
+    made = hashlib.pbkdf2_hmac("sha256", word.encode(), salt, ROUNDS)
+    os.makedirs(os.path.dirname(FILE), mode=0o700, exist_ok=True)
+    with open(os.open(FILE + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write("%s %s %d\n" % (salt.hex(), made.hex(), ROUNDS))
+    os.replace(FILE + ".new", FILE)
+
+
+def serve(conn):
+    conn.settimeout(15)
+
+    def say(answer):
+        conn.sendall(json.dumps(answer).encode() + b"\n")
+
+    try:
+        with open(FILE) as f:
+            salt, made, rounds = f.read().split()
+    except (OSError, ValueError):
+        return say({"error": "the board has no password yet"})
+    del wrong[:-5]
+    if len(wrong) == 5 and time.time() - wrong[0] < 600:
+        return say({"error": "too many wrong passwords. Try again in 10 minutes"})
+    nonce = os.urandom(16).hex()
+    say({"salt": salt, "rounds": int(rounds), "nonce": nonce})
+    line = b""
+    while not line.endswith(b"\n") and len(line) < 2000:
+        part = conn.recv(2000)
+        if not part:
+            break
+        line += part
+    got = json.loads(line)
+    key, proof = got["key"], got["proof"]
+    if not isinstance(key, str) or not isinstance(proof, str) or not KEY.match(key):
+        return say({"error": "that is not a public SSH key"})
+    right = hmac.new(bytes.fromhex(made), (nonce + key).encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(right, proof):
+        wrong.append(time.time())
+        return say({"error": "wrong password"})
+    done = subprocess.run(ADD, input=key + "\n", text=True, capture_output=True)
+    say({"ok": True} if done.returncode == 0 else {"error": "the key could not be kept"})
+
+
+def main():
+    if sys.argv[1:] == ["password"]:
+        return set_password()
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((os.environ.get("ORASPI_PAIR_HOST", "0.0.0.0"), PORT))
+        s.listen(4)
+        while True:
+            conn, _ = s.accept()
+            # One at a time: there is no hurry, and it keeps the count of
+            # wrong proofs simple.
+            with conn:
+                try:
+                    serve(conn)
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
+
+
+if __name__ == "__main__":
+    main()
