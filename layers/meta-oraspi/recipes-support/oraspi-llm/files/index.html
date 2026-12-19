@@ -61,6 +61,10 @@ async function ask(msg) {
   turns.push({role: "user", content: msg, time: now()});
   add("you", "\nyou> "); add("", msg + "\n"); add("ai", "ai> ");
   const out = add("", "");
+  // Until the first words come: dots that move.
+  const wait = add("dim", "thinking");
+  const dots = setInterval(() => { wait.textContent = "thinking" + ".".repeat(Math.floor(Date.now() / 400) % 4); }, 200);
+  const waited = () => { clearInterval(dots); wait.remove(); };
   const start = Date.now();
   let answer = "", timings = null, sources = null;
   stop = new AbortController();
@@ -83,6 +87,7 @@ async function ask(msg) {
         for (const c of chunk.choices || []) {
           const piece = (c.delta && c.delta.content) || "";
           answer += piece;
+          if (answer) waited();
           out.textContent = answer;
           log.scrollTop = log.scrollHeight;
         }
@@ -91,6 +96,7 @@ async function ask(msg) {
   } catch (e) {
     add("dim", e.name === "AbortError" ? " [stopped]" : "\n  error: " + e.message);
   }
+  waited();
   stop = null;
   if (answer) turns.push({role: "assistant", content: answer}); else turns.pop();
   if (sources) add("dim", "\n  from: " + sources.join(", "));
@@ -112,9 +118,13 @@ async function memory(forget) {
       add("dim", r.forgotten ? "\n  Forgotten.\n" : "\n  There is no fact with that number.\n");
       return;
     }
-    const facts = (await (await api("memory")).json()).facts;
-    add("dim", facts.length ? "\n" + facts.map(f => "  " + f.id + ". " + f.text).join("\n") + "\n"
-                            : "\n  Nothing yet. Tell me about yourself.\n");
+    const got = await (await api("memory")).json();
+    const lines = [];
+    for (const g of got.groups) {
+      const mine = got.facts.filter(f => f.group === g);
+      if (mine.length) lines.push("  " + g, ...mine.map(f => "    " + f.id + ". " + f.text));
+    }
+    add("dim", lines.length ? "\n" + lines.join("\n") + "\n" : "\n  Nothing yet. Tell me about yourself.\n");
   } catch (e) {
     add("dim", "\n  error: " + e.message + "\n");
   }

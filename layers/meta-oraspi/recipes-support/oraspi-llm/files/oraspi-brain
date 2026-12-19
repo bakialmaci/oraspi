@@ -10,13 +10,16 @@ into pieces and indexed, and the answers that came from the internet).
 
 With a model on the internet ("oraspi-llm remote", /data/brain/remote), that
 model first reads each message alone and says: is it about the owner or
-general, which lasting facts about the owner does it state, and what is its
-subject. Facts go into the memory, where a new fact replaces the old one
-about the same thing. A message about the owner is answered by the model on
-the board, with the memory and the files. A general one is answered by the
-model on the internet, which may search the web. It gets the message and the
-earlier turns that it answered itself, never the memory or the files. Its
-answer is kept here, so it can be found again without the internet. Without
+general, which part of life it belongs to (GROUPS: health, food, music...),
+which lasting facts about the owner it states, and what its subject is.
+Facts go into the memory under their group, where a new fact replaces the
+old one about the same thing. A message about the owner is answered by the
+model on the board, with the facts that fit the message and the files. A
+general one is answered by the model on the internet, which may search the
+web. It gets the message and the earlier turns that it answered itself,
+never the files. It gets the facts that fit the message only after
+"oraspi-llm share on" (/data/brain/share). Its answer is kept here, so it
+can be found again without the internet. Without
 a model on the internet, or when it fails, the model on the board does all
 of this itself, less well.
 
@@ -59,7 +62,12 @@ MAX_ANSWERS = 300
 REMOTE = DIR + "/remote"
 PAGE = "/usr/share/oraspi-llm/index.html"
 CERT, KEY, LAN = "/data/tls/cert.pem", "/data/tls/key.pem", "/data/lan"
-MAX_FACTS = 40
+MAX_FACTS = 300
+SHARE = DIR + "/share"
+# The parts of life that facts and messages are sorted into. "me" is who the
+# owner is: name, age, where they live. It is part of every conversation.
+GROUPS = ("me", "family", "work", "health", "sport", "food", "home", "life", "fun", "music", "art",
+          "travel", "tech", "money", "other")
 MAX_BODY = 600000
 MAX_PIECES = 4000
 PIECE_WORDS = 70
@@ -238,11 +246,12 @@ class Docs:
             gone = [n for n in self.docs if n.startswith(under) and n not in names]
         return self.forget(gone)
 
-    def search(self, question, more="", most=2):
+    def search(self, question, more="", most=2, answers=True):
         """The pieces that fit a question best. Empty when none fits well: a
         piece must hold half of the weight of the question's words. A rare
         word weighs more, and a word that no file has weighs most. The words
-        in more (other ways to say the question) count like its own words."""
+        in more (other ways to say the question) count like its own words.
+        answers: also look in the answers kept from the internet."""
         with self.lock:
             own = set(terms(question))
             asked = own | set(terms(more))
@@ -254,6 +263,8 @@ class Docs:
             score, part = collections.defaultdict(float), collections.defaultdict(float)
             for term in asked:
                 for i, n in self.index.get(term, ()):
+                    if not answers and self.items[i][0] == ANSWERS:
+                        continue
                     score[i] += weight[term] * n * 2.2 / (n + 1.2 * (0.25 + 0.75 * self.counts[i] / self.mean))
                     part[i] += weight[term]
             best = sorted(score, key=score.get, reverse=True)[:most]
@@ -262,6 +273,7 @@ class Docs:
 
 
 docs = Docs()
+KNOWN = "What you know about the user, use it when it fits the question:\n%s"
 FROM_FILES = ("These lines are from the user's own files. They are about the user and are true:\n%s\n"
               "Answer the question in one or two sentences with what these lines say.")
 
@@ -272,18 +284,24 @@ REMOTE_SYSTEM = ("You are a helpful assistant in a text terminal. Answer clearly
                  "or a short list when it helps. Plain text only: no markdown, no emoji, no source marks. "
                  "Search the web when a fact may have changed or you are not sure.%s")
 ROUTE = ("You sort messages for a personal assistant. Reply with JSON only: "
-         '{"personal": true or false, "keywords": [..], "facts": [{"about": "..", "fact": ".."}], "topic": ".."}. '
+         '{"personal": true or false, "group": "..", "keywords": [..], '
+         '"facts": [{"group": "..", "about": "..", "fact": ".."}], "topic": ".."}. '
          "personal is true when the message tells something about the user, or when answering it needs "
          "facts that only the user could have given (their name, age, family, job, home, plans, things "
          "they own, their own documents). It is false for general knowledge, advice and small talk. "
-         "keywords: up to 8 single words, the main words of the message and close synonyms, lower case. "
-         "facts: the lasting facts about the user that the message itself states, and nothing else: "
-         "none for a question, a passing mood or a guess. fact is one short sentence that starts with "
-         "'The user' and stays true later: write 'The user is 30 years old', not 'The user turned 30 "
-         "last week'. about names the one thing the fact is about in one to three lower case words, "
-         "such as name, age, home city, job, dog name, likes jazz: a later fact with the same about "
-         "replaces this one. topic: for a message that is not personal, its subject in one or two "
-         "lower case words, such as cooking or football. Else an empty string.")
+         "group: the part of life the message belongs to, one of: " + ", ".join(GROUPS) + ". me is who "
+         "the user is (name, age, where they live), life is habits and daily life, fun is games, films, "
+         "series and going out. keywords: up to 8 single words, the main words of the message and close "
+         "synonyms, lower case. facts: every lasting fact about the user that the message states or "
+         "takes for granted, also inside a question: 'what can I cook for my vegan sister' gives 'The "
+         "user has a vegan sister'. Likes, dislikes, habits, health, people, pets, things they own, "
+         "plans and goals all count. A passing mood, a guess and the question itself do not. fact is "
+         "one short sentence that starts with 'The user' and stays true later: write 'The user is 30 "
+         "years old', not 'The user turned 30 last week'. Each fact has its own group from the same "
+         "list. about names the one thing the fact is about in one to three lower case words, such as "
+         "name, age, home city, job, dog name, likes jazz: a later fact with the same about replaces "
+         "this one. topic: the subject of the message in one or two lower case words, such as cooking "
+         "or football. An empty string for small talk.")
 MARK = re.compile("\u3010[^\u3011]*\u3011")
 
 # Answers that came from the internet, by their hash. Only these turns of a
@@ -301,18 +319,25 @@ def remote_call(conf, body, timeout):
 
 def route(conf, message):
     """Ask the model on the internet what kind of message this is. Returns
-    (personal, keywords, facts, topic), or None when it fails."""
+    its answer as a dictionary (personal, group, keywords, facts, topic), or
+    None when it fails."""
     try:
-        with remote_call(conf, {"model": conf.get("ROUTER") or conf["MODEL"], "temperature": 0, "max_tokens": 600,
+        with remote_call(conf, {"model": conf.get("ROUTER") or conf["MODEL"], "temperature": 0, "max_tokens": 700,
                                 "response_format": {"type": "json_object"},
                                 "messages": [{"role": "system", "content": ROUTE},
                                              {"role": "user", "content": message[:1000]}]}, 10) as res:
             got = json.loads(json.load(res)["choices"][0]["message"]["content"])
-        keys = " ".join(w for w in got.get("keywords", []) if isinstance(w, str))[:200]
-        facts = [(f.get("fact"), f.get("about")) for f in got.get("facts", []) if isinstance(f, dict)]
-        facts = [(t, a) for t, a in facts if isinstance(t, str) and isinstance(a, str) and t.startswith("The user")]
-        topic = got.get("topic") if isinstance(got.get("topic"), str) else ""
-        return got["personal"] is not False, keys, facts[:5], topic
+
+        def group(value):
+            return value if value in GROUPS else "other"
+
+        facts = [(f.get("fact"), f.get("about"), group(f.get("group")))
+                 for f in got.get("facts", []) if isinstance(f, dict)]
+        return {"personal": got["personal"] is not False, "group": group(got.get("group")),
+                "keywords": " ".join(w for w in got.get("keywords", []) if isinstance(w, str))[:200],
+                "facts": [f for f in facts if isinstance(f[0], str) and isinstance(f[1], str)
+                          and f[0].startswith("The user")][:6],
+                "topic": got.get("topic") if isinstance(got.get("topic"), str) else ""}
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
         return None
 
@@ -358,7 +383,7 @@ class Memory:
             os.fsync(f.fileno())
         os.replace(tmp, MEMORY)
 
-    def add(self, text, kind, about=""):
+    def add(self, text, kind, about="", group="other"):
         """Add a fact. It replaces an old fact about the same thing, or one
         that says nearly the same."""
         text = " ".join(text.split())[:200]
@@ -371,10 +396,10 @@ class Memory:
             for f in facts:
                 old = words(f["text"])
                 if (about and f.get("about") == about) or len(new & old) / len(new | old) >= 0.75:
-                    f["text"] = text
+                    f.update(text=text, group=group if group != "other" else f.get("group", "other"))
                     self._save()
                     return f["id"]
-            fact = {"id": self.data["next"], "text": text, "kind": kind, "about": about}
+            fact = {"id": self.data["next"], "text": text, "kind": kind, "about": about, "group": group}
             self.data["next"] += 1
             facts.append(fact)
             # Full: the oldest learned fact goes first, then the oldest of all.
@@ -383,6 +408,28 @@ class Memory:
                 facts.remove(learned[0] if learned else facts[0])
             self._save()
             return fact["id"]
+
+    def regroup(self, fact_id, group):
+        with self.lock:
+            for f in self.data["facts"]:
+                if f["id"] == fact_id:
+                    f["group"] = group
+            self._save()
+
+    def core(self):
+        """Who the owner is: the newest facts of the group "me"."""
+        return [f for f in self.facts() if f.get("group") == "me"][-12:]
+
+    def related(self, group, text, most=8):
+        """The facts that fit a message: those of its group and those that
+        share a word with it, the best first."""
+        asked = set(terms(text))
+        scored = []
+        for n, f in enumerate(self.facts()):
+            score = len(asked & set(terms(f["text"] + " " + f.get("about", "")))) + (f.get("group") == group != "other")
+            if score:
+                scored.append((score, n, f))
+        return [f for _, _, f in sorted(scored, key=lambda s: (-s[0], -s[1]))[:most]]
 
     def asked_about(self, topic):
         """Count a subject the owner asks about. True the third time."""
@@ -451,10 +498,12 @@ def learn(message):
     return kept
 
 
-def system_prompt():
-    facts = memory.facts()
+def system_prompt(everything):
+    """Who the owner is. Without a model on the internet nothing says which
+    facts fit a message, so all of the newest ones are in the prompt."""
+    facts = memory.facts()[-40:] if everything else memory.core()
     if not facts:
-        return OWNER + "\nYou do not know anything about the user yet."
+        return OWNER
     return OWNER + "\nWhat you know about the user:\n" + "\n".join("- " + f["text"] for f in facts)
 
 
@@ -467,26 +516,36 @@ prompts_lock = threading.Lock()
 
 def sort_message(conf, message):
     """Let the model on the internet sort a message and fill the memory from
-    it. Returns (personal, keywords), or None when it fails: the message
-    stays here then, and the model here looks for the facts."""
+    it. Returns what route() returns: None when it fails, and the model here
+    looks for the facts then."""
     got = route(conf, message)
     if got is None:
         return None
-    personal, keys, facts, topic = got
     said = REMEMBER.match(message)
-    if said and not facts:
-        memory.add('The user asked to remember: "%s"' % said.group(2).strip(), "said")
-    for text, about in facts:
-        memory.add(text, "learned", about)
-    if not personal and memory.asked_about(topic):
-        memory.add("The user often asks about %s." % topic, "learned", "interest " + topic)
-    return personal, keys
+    if said and not got["facts"]:
+        memory.add('The user asked to remember: "%s"' % said.group(2).strip(), "said", group=got["group"])
+    for text, about, group in got["facts"]:
+        memory.add(text, "learned", about, group)
+    if memory.asked_about(got["topic"]):
+        memory.add("The user often asks about %s." % got["topic"], "learned", "interest " + got["topic"],
+                   got["group"])
+    return got
 
 
-def conversation_prompt(first, new, today):
+def regroup():
+    """Give the facts of an older memory their group."""
+    conf = remote_settings()
+    for f in memory.facts() if conf else []:
+        got = None if "group" in f else route(conf, f["text"])
+        if got:
+            groups = [g for _, _, g in got["facts"]] or [got["group"]]
+            memory.regroup(f["id"], groups[0])
+
+
+def conversation_prompt(first, new, today, everything):
     with prompts_lock:
         if new or first not in prompts:
-            prompts[first] = system_prompt() + today
+            prompts[first] = system_prompt(everything) + today
         prompts.move_to_end(first)
         while len(prompts) > 32:
             prompts.popitem(last=False)
@@ -535,16 +594,22 @@ class Handler(BaseHTTPRequestHandler):
             # Closing stops the model when the reader went away.
             conn.close()
 
-    def remote(self, conf, turns):
+    def remote(self, conf, turns, known):
         """Answer from the model on the internet. False when it fails before
-        the answer started: the model on the board answers then."""
+        the answer started: the model on the board answers then. known: the
+        facts about the owner that it may use."""
         _, last, clock = turns[-1]
         when = TIME.match(clock) if isinstance(clock, str) else None
         now = ""
         if when:
             day, date, month, year, hour = when.groups()
             now = " It is %s %s %s %s, %s." % (DAYS[day], date, MONTHS[month], year, hour)
-        msgs = [{"role": "system", "content": REMOTE_SYSTEM % now}]
+        about = ""
+        if known:
+            about = ("\nWhat the user told you about themselves before. Use it when it makes the answer fit "
+                     "them better, and do not repeat it back. What they tell you now is kept for you, so "
+                     "never say that you cannot remember:\n" + "\n".join("- " + f["text"] for f in known))
+        msgs = [{"role": "system", "content": REMOTE_SYSTEM % now + about}]
         for (r1, t1, _), (r2, t2, _) in zip(turns, turns[1:]):
             if r1 == "user" and r2 == "assistant" and digest(t2) in public:
                 msgs += [{"role": "user", "content": t1}, {"role": "assistant", "content": t2}]
@@ -612,10 +677,15 @@ class Handler(BaseHTTPRequestHandler):
         # answers a general one itself.
         conf = remote_settings()
         sorted_ = sort_message(conf, last) if conf else None
-        personal, more = sorted_ or (True, "")
-        if conf and not personal and self.remote(conf, turns):
-            return
-        found = docs.search(last, more)
+        more = sorted_["keywords"] if sorted_ else ""
+        known = memory.related(sorted_["group"], last + " " + more) if sorted_ else []
+        # The kept answers are for when the internet is away.
+        found = docs.search(last, more, answers=not sorted_)
+        share = os.path.exists(SHARE)
+        if sorted_ and (not sorted_["personal"] or (share and not found)):
+            mine = memory.core() if share else []
+            if self.remote(conf, turns, mine + [f for f in known if f not in mine] if share else []):
+                return
 
         # The day goes into the system prompt, which the model keeps for the
         # whole day. The clock changes, so it comes after the message: the
@@ -626,7 +696,11 @@ class Handler(BaseHTTPRequestHandler):
             msgs.append({"role": role, "content": text})
             if role != "user":
                 continue
-            after = FROM_FILES % "\n".join("[%s] %s" % f for f in found) if found and n == len(turns) - 1 else ""
+            after = ""
+            if n == len(turns) - 1:
+                after = FROM_FILES % "\n".join("[%s] %s" % f for f in found) if found else ""
+                if known:
+                    after = (KNOWN % "\n".join("- " + f["text"] for f in known) + " " + after).strip()
             when = TIME.match(clock) if isinstance(clock, str) else None
             if when:
                 day, date, month, year, hour = when.groups()
@@ -634,7 +708,7 @@ class Handler(BaseHTTPRequestHandler):
                 after = ("The time is %s. " % hour + after).strip()
             if after:
                 msgs.append({"role": "system", "content": after})
-        system = conversation_prompt(turns[0][1] + today, len(turns) == 1, today)
+        system = conversation_prompt(turns[0][1] + today, len(turns) == 1, today, not conf)
         msgs.insert(0, {"role": "system", "content": system})
         names = sorted({name for name, _ in found})
         intro = b"data: %s\n\n" % json.dumps({"sources": names}).encode() if names else b""
@@ -653,7 +727,8 @@ class Handler(BaseHTTPRequestHandler):
                 with open(PAGE, "rb") as f:
                     self.reply(200, body=f.read(), ctype="text/html; charset=utf-8")
             elif self.path == "/memory":
-                self.reply(200, {"facts": [{"id": f["id"], "text": f["text"]} for f in memory.facts()]})
+                self.reply(200, {"facts": [{"id": f["id"], "text": f["text"], "group": f.get("group", "other")}
+                                           for f in memory.facts()], "groups": GROUPS})
             elif self.path == "/docs":
                 self.reply(200, {"docs": docs.listing()})
             elif self.path.startswith("/v1/") or self.path in ("/health", "/props"):
@@ -720,6 +795,7 @@ class TLSServer(Server):
 
 def main():
     local = Server(("127.0.0.1", 8081), Handler)
+    threading.Thread(target=regroup, daemon=True).start()
     if not (os.path.exists(LAN) and os.path.exists(CERT)):
         local.serve_forever()
         return

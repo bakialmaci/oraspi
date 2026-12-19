@@ -285,6 +285,7 @@ kept, so it can be used in scripts.
 | `oraspi-llm status` | Show the language model, the server, the memory and the space on `/data`. |
 | `oraspi-llm lan on` | Open the assistant and the model API to the local network over HTTPS. `off` closes it. |
 | `oraspi-llm remote URL MODEL [TOOL [ROUTER]]` | Use a bigger model on the internet for messages that are not about you. `off` removes it. |
+| `oraspi-llm share on\|off` | Let the remote model see the facts of the memory that fit a question. Off by default. |
 | `/etc/init.d/oraspi-llm restart` | Restart the model server and the assistant. `stop` frees their RAM. |
 | `wpa_cli status` | Show the Wi-Fi connection. |
 | `ip addr` | Show the IP addresses. |
@@ -435,21 +436,40 @@ The remote model first reads each message alone and sorts it:
 | About you: a fact you tell, or a question that needs your memory or files | the board | the message, for sorting |
 | General knowledge, advice, small talk | the remote model, with a web search when it needs one | the message, and earlier turns that the remote model answered itself |
 
-The memory and the files are never sent. Three more things come out of the
-sorting and stay on the board:
+The files are never sent. The sorting also fills the memory, on the board:
 
-- **Facts about you.** The remote model names the lasting facts that a
-  message states and what each is about (name, age, home city). A new fact
-  replaces the old one about the same thing, so the memory stays current.
+- **Facts about you.** The remote model names every lasting fact that a
+  message states, also in passing inside a question, and what it is about
+  (name, age, home city). A new fact replaces the old one about the same
+  thing, so the memory stays current.
+- **Groups.** Each fact and each message belongs to a part of life: me,
+  family, work, health, sport, food, home, life, fun, music, art, travel,
+  tech, money or other. `/memory` lists the facts by group. For an answer,
+  the assistant takes the facts of the message's group and the facts that
+  share a word with it, not the whole memory.
 - **Other words for a question,** so "what age am I" finds a fact that says
   "29 years old".
-- **Your interests.** The third question about a subject adds a fact such as
+- **Your interests.** The third message about a subject adds a fact such as
   "The user often asks about cooking".
 
 Each answer from the remote model is also kept on the board (the newest 300,
-listed as `internet/answers`), so it can be found again without the internet.
-An answer from the remote model is marked `from: internet: MODEL`. Without a
-network, or when the service refuses a request, the board answers by itself.
+listed as `internet/answers`) for when the internet is away. An answer from
+the remote model is marked `from: internet: MODEL`. Without a network, or
+when the service refuses a request, the board answers by itself.
+
+#### Answers that know you
+
+The small model on the board reads the facts but often uses them badly. With
+
+```sh
+oraspi-llm share on
+```
+
+the remote model writes the answers about you as well. For each message it
+gets who you are (the group "me") and the facts that fit the message: a
+question about dinner sends what the memory holds about food, not about your
+health. Files stay on the board, and a question that a file answers is still
+answered there. `oraspi-llm share off` goes back, and is the default.
 
 Measured with Groq: sorting takes 0.3 s, a general answer 1 to 3 s. A web
 search costs about 10000 tokens of the free allowance.
@@ -622,7 +642,8 @@ small C program that sets the `tryboot` flag. No other package is installed.
   directory that only its user can read. The assistant has no login: after
   `oraspi-llm lan on`, everyone on the local network can read and change
   them through the chat page. With a remote model set up, each message goes
-  to that service for sorting, and general ones for the answer. Its API key
+  to that service for sorting, and general ones for the answer. After
+  `oraspi-llm share on` the facts that fit a message go with it. Its API key
   is kept in the same directory.
 - `root` has no password on the serial console. Only someone with physical
   access to the board can use it.

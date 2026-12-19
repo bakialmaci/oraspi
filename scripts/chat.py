@@ -26,6 +26,7 @@ import shlex
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -173,11 +174,15 @@ def call(url, path, body=None):
 
 
 def show_memory(url):
-    facts = call(url, "/memory")["facts"]
-    if not facts:
+    got = call(url, "/memory")
+    if not got["facts"]:
         print(dim("  Nothing yet. Tell me about yourself."))
-    for fact in facts:
-        print(f"  {fact['id']}. {fact['text']}")
+    for group in got["groups"]:
+        mine = [f for f in got["facts"] if f["group"] == group]
+        if mine:
+            print(dim("  " + group))
+        for fact in mine:
+            print(f"    {fact['id']}. {fact['text']}")
 
 
 def show_docs(url):
@@ -238,6 +243,27 @@ def ask(url, messages):
     text = ""
     timings = {}
     sources = []
+    # Until the first words come: a mark that turns.
+    done = threading.Event()
+
+    def turn():
+        n = 0
+        while not done.wait(0.12):
+            sys.stdout.write("|/-\\"[n % 4] + "\b")
+            sys.stdout.flush()
+            n += 1
+        sys.stdout.write(" \b")
+        sys.stdout.flush()
+
+    mark = threading.Thread(target=turn, daemon=True)
+    if COLOR:
+        mark.start()
+
+    def waited():
+        if mark.is_alive():
+            done.set()
+            mark.join()
+
     try:
         with urllib.request.urlopen(req, timeout=600) as r:
             for raw in r:
@@ -250,12 +276,16 @@ def ask(url, messages):
                 for choice in chunk.get("choices", []):
                     piece = choice.get("delta", {}).get("content") or ""
                     if piece:
+                        waited()
                         text += piece
                         sys.stdout.write(piece)
                         sys.stdout.flush()
     except KeyboardInterrupt:
         # Closing the connection stops the server's work on this answer.
+        waited()
         print(dim(" [stopped]"), end="")
+    finally:
+        waited()
     print()
     if sources:
         print(dim("  from: " + ", ".join(sources)))

@@ -21,6 +21,8 @@
 #                                   that are not about the owner. TOOL is a tool
 #                                   of the service itself, such as browser_search.
 #                                   ROUTER is a second model that sorts the messages
+#   share on|off                    let the model on the internet see the facts of
+#                                   the memory that fit a question, or not (default)
 #   install SHA256 [NAME] < MODEL   write a model, check it, restart the server
 #   mount                           mount /data if it exists (at boot)
 
@@ -108,6 +110,11 @@ cmd_status() {
         echo "Memory: ${n:-0} facts about the owner, ${files:-0} files"
         if [ -f $DATA/brain/remote ]; then
             echo "Remote model: $(sed -n 's/^MODEL=//p' $DATA/brain/remote), for messages that are not about the owner"
+            if [ -f $DATA/brain/share ]; then
+                echo "Shared with it: the facts of the memory that fit a question"
+            else
+                echo "Shared with it: no facts of the memory (oraspi-llm share on)"
+            fi
         fi
     else
         echo "Server: stopped"
@@ -204,7 +211,23 @@ cmd_remote() {
     chown llm:llm $DATA/brain/remote.new
     mv $DATA/brain/remote.new $DATA/brain/remote
     sync
-    echo "Remote model: $2. The memory and the files are never sent to it."
+    echo "Remote model: $2. The files are never sent to it, and the memory only after: oraspi-llm share on"
+}
+
+cmd_share() {
+    [ -d $DATA/brain ] || die "the assistant is not running"
+    case "${1:-}" in
+    on)
+        : > $DATA/brain/share
+        echo "The model on the internet now gets the facts of the memory that fit a question."
+        ;;
+    off)
+        rm -f $DATA/brain/share
+        echo "No fact of the memory is sent to the model on the internet."
+        ;;
+    *) die "usage: oraspi-llm share on|off" ;;
+    esac
+    sync
 }
 
 cmd=${1:-}
@@ -212,6 +235,7 @@ cmd=${1:-}
 case "$cmd" in
 status) cmd_status ;;
 remote) cmd_remote "$@" ;;
+share) cmd_share "$@" ;;
 lan)
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
@@ -224,7 +248,7 @@ install)
     cmd_install "$@"
     ;;
 *)
-    echo "Usage: oraspi-llm status|lan on|off|remote URL MODEL [TOOL [ROUTER]]|install SHA256 [NAME]|mount" >&2
+    echo "Usage: oraspi-llm status|lan on|off|remote URL MODEL [TOOL [ROUTER]]|share on|off|install SHA256 [NAME]|mount" >&2
     exit 2
     ;;
 esac
