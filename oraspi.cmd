@@ -1,14 +1,17 @@
 @echo off
 rem oraspi command line for Windows. Every command runs in the build container,
-rem except "ai". Run "oraspi help" for the list of commands.
+rem except "ai" and "ssh". Run "oraspi help" for the list of commands.
 setlocal
 cd /d "%~dp0"
 
-rem "ai" talks to a running board: no build container.
-if /i "%~1"=="ai" (
-    python scripts\chat.py %2
-    exit /b
-)
+rem "ai" and "ssh" talk to a running board: no build container.
+if /i "%~1"=="ai" goto board
+if /i "%~1"=="ssh" goto board
+goto build
+:board
+python scripts\chat.py %*
+exit /b
+:build
 
 where docker >nul 2>nul || (echo error: Docker is not installed. 1>&2 & exit /b 1)
 

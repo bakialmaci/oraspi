@@ -260,6 +260,8 @@ error: The update was not kept. The board runs the previous system.
 | `./oraspi clean` | Remove the build output. Downloads and the cache are kept. |
 | `./oraspi help` | Show the list of commands. |
 | `./oraspi ai` | Chat with the language model on the board, in the terminal. |
+| `./oraspi ai lan on` | Open the chat page to the local network. `off` closes it. |
+| `./oraspi ssh` | Log in to the board as `root`. It finds the board like `ai` does. |
 | `scripts/flash.sh` | List the removable disks (Linux). |
 | `scripts/flash.sh /dev/sdX` | Write `out/oraspi-raspberrypi3-64.wic.xz` to the card. |
 | `scripts/flash.sh /dev/sdX FILE` | Write another image (`.wic.xz` or `.wic`). |
@@ -291,6 +293,7 @@ kept, so it can be used in scripts.
 | `oraspi-ota rollback` | Start the system in the other slot once, as a trial. |
 | `oraspi-ota commit` | During a trial, keep the system that runs now (within 120 s of the start). |
 | `oraspi-llm status` | Show the language model, the server and the space on `/data`. |
+| `oraspi-llm lan on` | Open the model server and the chat page to the local network. `off` closes it. |
 | `/etc/init.d/oraspi-llm restart` | Restart the model server. `stop` frees its RAM. |
 | `wpa_cli status` | Show the Wi-Fi connection. |
 | `ip addr` | Show the IP addresses. |
@@ -325,7 +328,7 @@ scripts/model.sh 192.168.1.23 LFM2.5-350M-QAD-Q4_0.gguf
 Sending LFM2.5-350M-QAD-Q4_0.gguf (209 MiB) to the board.
 Waiting for the server to load the model.
 Model: LFM2.5-350M-QAD-Q4_0.gguf, 209 MiB
-Server: ready on 127.0.0.1:8080, 294 MiB RAM
+Server: ready on port 8080, 294 MiB RAM
 Data: 28.9G free of 29.1G
 Done in 83 s.
 ```
@@ -373,7 +376,7 @@ The answer has `tool_calls` with `light` and
 oraspi ai  local language model on the board
   Board: 192.168.1.23, CPU 48 C
   Model: LFM2.5-350M-QAD-Q4_0.gguf, 209 MiB
-  Server: ready on 127.0.0.1:8080, 293 MiB RAM
+  Server: ready on port 8080, 293 MiB RAM
   Data: 28.9G free of 29.1G
   /help lists the commands. The first answer takes a few seconds longer.
 
@@ -392,6 +395,28 @@ hosts that answer on the SSH port like the board does, and asks them with your
 SSH key. The address that worked is kept in `.oraspi-board` for the next time.
 To choose a board yourself, use `./oraspi ai 192.168.1.23` or set
 `ORASPI_BOARD`.
+
+### Share it on the local network
+
+Other people on the same network can chat from any browser, on Windows, Linux,
+macOS or a phone. Nothing is installed on their side. The board serves a small
+chat page. It is closed by default. Open it with:
+
+```sh
+./oraspi ai lan on
+```
+
+```
+Network: open to the local network, http://192.168.1.23:8080
+```
+
+Give people that address. `./oraspi ai lan off` closes it again. The choice is
+kept through restarts and updates.
+
+There is no login: everyone who can reach the board on the network can use the
+model, and the API on the same port. Open it only on a network you trust, and
+do not forward the port to the internet. Requests are answered one at a time,
+so with several people each one waits for the others.
 
 ### Get fast and correct answers
 
@@ -483,7 +508,8 @@ small C program that sets the `tryboot` flag. No other package is installed.
 - Only SSH (TCP port 22) accepts connections from the network. Check with
   `netstat -ltnup`. The DHCP and NTP clients only send requests.
 - The model server listens on 127.0.0.1 only and runs as its own user, not as
-  root. Reach it from another computer through an SSH tunnel.
+  root. Reach it from another computer through an SSH tunnel. Only
+  `oraspi-llm lan on` opens it (TCP port 8080, no login) to the local network.
 - `root` has no password on the serial console. Only someone with physical
   access to the board can use it.
 - Only the WPA hash of the Wi-Fi passphrase goes into the image. The passphrase
@@ -533,7 +559,7 @@ layers/meta-oraspi/       this project's Yocto layer
 scripts/flash.sh          write the image to an SD card (Linux, host)
 scripts/ota.sh            update a running board over SSH (host)
 scripts/model.sh          send a language model to a running board (host)
-scripts/chat.py           terminal chat with the model ("./oraspi ai", host)
+scripts/chat.py           terminal chat and login ("./oraspi ai", "./oraspi ssh")
 .env.example              settings template
 ```
 

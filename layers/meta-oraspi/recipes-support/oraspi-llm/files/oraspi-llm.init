@@ -6,8 +6,9 @@
 # Short-Description: Local language model (llama-server on 127.0.0.1:8080)
 ### END INIT INFO
 
-# Serves /data/model.gguf (see oraspi-llm). Only programs on the board can
-# connect: from another computer, use an SSH tunnel.
+# Serves /data/model.gguf and a chat page (see oraspi-llm). Only programs on
+# the board can connect, unless "oraspi-llm lan on" opened the server to the
+# local network.
 MODEL=/data/model.gguf
 PIDFILE=/run/oraspi-llm.pid
 DAEMON=/usr/bin/llama-server
@@ -27,9 +28,11 @@ start)
     [ -f $MODEL ] || exit 0
     # The model is read into RAM once (no swap, so it stays there). The
     # sampling defaults are the ones the model card gives.
+    host=127.0.0.1
+    if [ -f /data/lan ]; then host=0.0.0.0; fi
     start-stop-daemon -S -q -o -b -m -p $PIDFILE -c llm -x $DAEMON -- \
-        -m $MODEL --host 127.0.0.1 --port 8080 --no-ui \
-        -t 4 -c 4096 -np 1 -lm none -fit off -cram 32 \
+        -m $MODEL --host $host --port 8080 --path /usr/share/oraspi-llm \
+        -t 4 -c 4096 -np 1 -lm none -fit off -cram 64 \
         --temp 0.1 --top-k 50 --repeat-penalty 1.05
     ;;
 stop)

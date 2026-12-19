@@ -7,10 +7,13 @@
 # not part of a slot, so updates and rollbacks keep the model. /data is
 # mounted read-only, except while a model is written.
 #
-# llama-server (/etc/init.d/oraspi-llm) serves the model on 127.0.0.1:8080:
-# use it on the board, or from another computer through an SSH tunnel.
+# llama-server (/etc/init.d/oraspi-llm) serves the model and a chat page on
+# 127.0.0.1:8080: use it on the board, or from another computer through an SSH
+# tunnel. "lan on" opens it to everyone on the local network, with no login.
+# The choice is kept in /data/lan, so it stays through updates.
 #
 #   status                          show the model and the server
+#   lan on|off                      open or close the server to the local network
 #   install SHA256 [NAME] < MODEL   write a model, check it, restart the server
 #   mount                           mount /data if it exists (at boot)
 
@@ -98,7 +101,13 @@ cmd_status() {
         else
             state="loading the model"
         fi
-        echo "Server: $state on 127.0.0.1:8080, $mib MiB RAM"
+        echo "Server: $state on port 8080, $mib MiB RAM"
+        if [ -f $DATA/lan ]; then
+            ip=$(ip -4 -o addr show scope global | awk '{ sub("/.*", "", $4); print $4; exit }')
+            echo "Network: open to the local network, http://${ip:-BOARD}:8080"
+        else
+            echo "Network: closed (open it with: oraspi-llm lan on)"
+        fi
     else
         echo "Server: stopped"
     fi
@@ -133,13 +142,35 @@ cmd_install() {
     mv -f $MODEL.new $MODEL
     mv -f $DATA/model.name.new $DATA/model.name
     data_ro
-    /etc/init.d/oraspi-llm restart
+    # The lock is closed, so the server does not keep it.
+    /etc/init.d/oraspi-llm restart 9>&-
+}
+
+cmd_lan() {
+    case "${1:-}" in
+    on | off) ;;
+    *) die "usage: oraspi-llm lan on|off" ;;
+    esac
+    mounted && [ -f $MODEL ] || die "send a model first (scripts/model.sh)"
+    exec 9> $LOCK
+    flock -n 9 || die "another oraspi-llm command is running"
+    data_rw
+    if [ "$1" = on ]; then : > $DATA/lan; else rm -f $DATA/lan; fi
+    data_ro
+    # The lock is closed, so the server does not keep it.
+    /etc/init.d/oraspi-llm restart 9>&-
+    cmd_status | grep '^Network:'
 }
 
 cmd=${1:-}
 [ $# -eq 0 ] || shift
 case "$cmd" in
 status) cmd_status ;;
+lan)
+    trap cleanup EXIT
+    trap 'exit 1' HUP INT TERM
+    cmd_lan "$@"
+    ;;
 mount) data_mount || true ;;
 install)
     trap cleanup EXIT
@@ -147,7 +178,7 @@ install)
     cmd_install "$@"
     ;;
 *)
-    echo "Usage: oraspi-llm status|install SHA256 [NAME]|mount" >&2
+    echo "Usage: oraspi-llm status|lan on|off|install SHA256 [NAME]|mount" >&2
     exit 2
     ;;
 esac

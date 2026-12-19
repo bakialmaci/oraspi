@@ -1,15 +1,16 @@
 #!/bin/sh
 # oraspi command line for Linux and macOS. Every command runs in the build
-# container, except "ai". Run "./oraspi help" for the list of commands.
+# container, except "ai" and "ssh". Run "./oraspi help" for the list of commands.
 set -e
 cd "$(dirname "$0")"
 
-# "ai" talks to a running board: no build container.
-if [ "${1:-}" = ai ]; then
-    shift
+# "ai" and "ssh" talk to a running board: no build container.
+case "${1:-}" in
+ai | ssh)
     command -v python3 > /dev/null || { echo "error: python3 is not installed." >&2; exit 1; }
     exec python3 scripts/chat.py "$@"
-fi
+    ;;
+esac
 
 IMAGE=oraspi-builder
 VOLUME=oraspi-work

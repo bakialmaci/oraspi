@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Chat with the language model on a running oraspi board.
+"""Chat with the language model on a running oraspi board, or log in to it.
 
-    ./oraspi ai [BOARD]      for example: ./oraspi ai, or ./oraspi ai 192.168.1.50
+    ./oraspi ai [BOARD]      chat in the terminal
+    ./oraspi ai lan on|off   open or close the chat page to the local network
+    ./oraspi ssh [BOARD]     log in to the board as root
 
-Without BOARD the script uses ORASPI_BOARD, then the address that worked last
+BOARD is an address, for example 192.168.1.50. Without BOARD the script uses ORASPI_BOARD, then the address that worked last
 time (kept in .oraspi-board), then it looks for the board on the local
 network: hosts that answer on the SSH port like the board does are asked,
 with your SSH key, whether they are an oraspi board.
@@ -180,17 +182,39 @@ def ask(url, messages):
     return text, timings
 
 
-def main():
-    if len(sys.argv) > 2 or (len(sys.argv) == 2 and sys.argv[1].startswith("-")):
-        die("usage: oraspi ai [BOARD]")
-    print(paint("1", "oraspi ai") + dim("  local language model on the board"))
-    board = (sys.argv[1] if len(sys.argv) == 2 else os.environ.get("ORASPI_BOARD")) or find_board()
-    lines = show_status(board)
+def remember(board):
     try:
         with open(SAVED, "w") as f:
             f.write(board + "\n")
     except OSError:
         pass
+
+
+def main():
+    usage = "usage: oraspi ai [BOARD] | oraspi ai lan on|off | oraspi ssh [BOARD]"
+    mode, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("", [])
+    lan = None
+    if mode == "ai" and args[:1] == ["lan"]:
+        if args[1:] not in (["on"], ["off"]):
+            die(usage)
+        lan, args = args[1], []
+    if mode not in ("ai", "ssh") or len(args) > 1 or (args and args[0].startswith("-")):
+        die(usage)
+    board = (args[0] if args else os.environ.get("ORASPI_BOARD")) or find_board()
+
+    if mode == "ssh":
+        if not ssh_banner(board):
+            die(f"{board} does not answer on the SSH port")
+        remember(board)
+        opts = shlex.split(os.environ.get("ORASPI_SSH_OPTS", ""))
+        os.execvp("ssh", ["ssh", *opts, f"root@{board}"])
+    if lan:
+        run = subprocess.run(ssh_base(board) + [f"oraspi-llm lan {lan}"], stdin=subprocess.DEVNULL)
+        sys.exit(run.returncode)
+
+    print(paint("1", "oraspi ai") + dim("  local language model on the board"))
+    lines = show_status(board)
+    remember(board)
     if not any(line.startswith("Server: ready") for line in lines):
         die("the model server is not ready. Send a model with scripts/model.sh, or wait for it to load.")
     tunnel, url = open_tunnel(board)

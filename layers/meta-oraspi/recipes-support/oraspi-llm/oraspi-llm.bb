@@ -2,7 +2,7 @@ SUMMARY = "oraspi local language model: llama-server on 127.0.0.1, model in /dat
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
-SRC_URI = "file://oraspi-llm file://oraspi-llm.init file://oraspi-datapart.c"
+SRC_URI = "file://oraspi-llm file://oraspi-llm.init file://oraspi-datapart.c file://index.html"
 S = "${UNPACKDIR}"
 
 inherit update-rc.d useradd
@@ -27,6 +27,7 @@ do_install() {
     install -D -m 0755 ${S}/oraspi-llm ${D}${sbindir}/oraspi-llm
     install -D -m 0755 oraspi-datapart ${D}${sbindir}/oraspi-datapart
     install -D -m 0755 ${S}/oraspi-llm.init ${D}${sysconfdir}/init.d/oraspi-llm
+    install -D -m 0644 ${S}/index.html ${D}${datadir}/oraspi-llm/index.html
     install -d -m 0755 ${D}/data
 }
 
