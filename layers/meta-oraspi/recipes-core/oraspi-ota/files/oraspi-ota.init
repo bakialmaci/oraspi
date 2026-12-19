@@ -1,0 +1,15 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          oraspi-ota
+# Required-Start:    $local_fs
+# Default-Start:     S
+# Short-Description: Guard the trial boot of an update
+### END INIT INFO
+
+# On a normal boot the guard ends at once. On the trial boot of an update it
+# keeps the watchdog fed until the update is confirmed (see oraspi-ota).
+case "$1" in
+start)
+    /usr/sbin/oraspi-ota watch < /dev/null &
+    ;;
+esac

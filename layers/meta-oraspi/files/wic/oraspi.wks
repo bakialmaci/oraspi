@@ -1,6 +1,0 @@
-# SD card for the Raspberry Pi: vfat boot partition and ext4 root.
-# Same layout as meta-raspberrypi's sdimage-raspberrypi.wks. /boot is mounted
-# read-only: nothing writes to it at run time, and a board that loses power
-# keeps a clean FAT. Edit it with "mount -o remount,rw /boot".
-part /boot --source bootimg-partition --ondisk mmcblk0 --fstype=vfat --label boot --active --align 4096 --size 100 --fsoptions "ro"
-part / --source rootfs --ondisk mmcblk0 --fstype=ext4 --label root --align 4096

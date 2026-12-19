@@ -1,7 +1,7 @@
 SUMMARY = "oraspi image: minimal Raspberry Pi 3 system with Wi-Fi and SSH"
 LICENSE = "MIT"
 
-inherit core-image
+inherit core-image oraspi-ota-image
 
 # root has no password on the serial console (physical access only).
 # SSH stays key-only (see the dropbear bbappend).
@@ -31,12 +31,14 @@ IMAGE_INSTALL = " \
     ca-certificates \
     oraspi-config \
     oraspi-network \
+    oraspi-ota \
 "
 
 # Stop the build if a file the board needs to boot and to be reached is missing.
 ROOTFS_POSTPROCESS_COMMAND += "oraspi_check_rootfs"
 oraspi_check_rootfs() {
-    for f in /sbin/init /etc/inittab /etc/init.d/oraspi-network /usr/sbin/wpa_supplicant /usr/sbin/dropbear; do
+    for f in /sbin/init /etc/inittab /etc/init.d/oraspi-network /usr/sbin/wpa_supplicant /usr/sbin/dropbear \
+             /usr/sbin/oraspi-ota /usr/sbin/oraspi-tryboot /etc/init.d/oraspi-ota; do
         p=${IMAGE_ROOTFS}$f
         # Follow a link inside the image. Links can be absolute.
         if [ -L "$p" ]; then
@@ -46,6 +48,6 @@ oraspi_check_rootfs() {
             *) p=$(dirname "$p")/$t ;;
             esac
         fi
-        [ -f "$p" ] || bbfatal "The image has no $f: the board would not boot or not be reachable."
+        [ -f "$p" ] || bbfatal "The image has no $f: the board would not boot, not be reachable or not take updates."
     done
 }

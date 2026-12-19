@@ -1,0 +1,8 @@
+# SD card for A/B updates (see oraspi-ota-image.bbclass):
+#   p1 /boot  FAT: firmware, config.txt, and the kernel files of each slot in
+#             slot-a/ and slot-b/. Mounted read-only (see base-files).
+#   p2        root file system of slot a: the image's ext4 file, as built
+#   p3        root file system of slot b: empty until the first update
+part --source rootfs --rootfs-dir=${ORASPI_OTA_DIR}/bootfs --ondisk mmcblk0 --fstype=vfat --label boot --active --align 4096 --fixed-size 128M
+part --source rawcopy --sourceparams="file=${ORASPI_OTA_DIR}/rootfs.ext4" --ondisk mmcblk0 --fstype=ext4 --align 4096 --fixed-size 256M
+part --ondisk mmcblk0 --fstype=none --align 4096 --fixed-size 256M

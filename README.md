@@ -20,6 +20,7 @@ Docker, and at least 8 GB of memory for Docker.
 | 2. Build | `./oraspi build` | `.\oraspi.cmd build` | Docker |
 | 3. Flash | `scripts/flash.sh /dev/sdX` (Linux) or Raspberry Pi Imager (macOS) | Raspberry Pi Imager | Host |
 | 4. Connect | `ssh root@<address>` | `ssh root@<address>` | Host |
+| 5. Update | `scripts/ota.sh <address>` | `scripts/ota.sh <address>` in Git Bash or WSL | Host |
 
 `oraspi` (Linux, macOS) and `oraspi.cmd` (Windows, Command Prompt or
 PowerShell) are thin wrappers. They build the container image when it changed,
@@ -48,13 +49,14 @@ because downloads, the shared state cache and the kernel's compiler cache
 (ccache) are kept in the Docker volume `oraspi-work`. Git sources are fetched
 at the pinned commit only, not with their whole history.
 
-The result is `out/oraspi-raspberrypi3-64.wic.xz` (and a `.wic.bmap` file).
-The image contains your Wi-Fi key hash and SSH key. Do not share it.
+The results are in `out/`: the SD card image `oraspi-raspberrypi3-64.wic.xz`
+(and a `.wic.bmap` file), and the update file `oraspi-raspberrypi3-64.ota` for
+step 5. Both contain your Wi-Fi key hash and SSH key. Do not share them.
 
 ### 3. Flash
 
 Writing to an SD card is done on the host, because Docker on macOS and Windows
-cannot reach the card.
+cannot reach the card. The card needs at least 1 GB.
 
 - Linux: `scripts/flash.sh` with no argument lists the removable disks. Then
   `scripts/flash.sh /dev/sdX`. It refuses system disks and partitions, checks
@@ -76,6 +78,49 @@ When the Pi gets an address it prints it on the serial console, for example
 ssh root@192.168.1.23
 ```
 
+### 5. Update over SSH
+
+After a new build, send it to the running board:
+
+```
+scripts/ota.sh 192.168.1.23
+```
+
+The board keeps two systems, in slot a and slot b. The update is written to the
+slot that is not running. Every file is checked (SHA-256) when it arrives and
+read back from the card after it is written. Then the board restarts into the
+new system once, as a trial. The new system becomes the default only when
+`ota.sh` can log in to it. If the kernel does not start, the system hangs, the
+network does not come up or the login fails, the board restarts into the
+previous system by itself, within about two minutes. Until the new system is
+confirmed, any reset or power cut also brings back the previous system.
+
+- `scripts/ota.sh <address> --status` shows the system in each slot.
+- `scripts/ota.sh <address> --rollback` goes back to the system in the other
+  slot, with the same trial and check.
+- Boot files that are already on the board, for example an unchanged kernel,
+  are not sent again. Over Wi-Fi an update with an unchanged kernel takes about
+  40 s, from the start to the confirmed new system.
+- The SSH host key stays the same, so `ssh` does not warn after an update.
+- If an update stops halfway, for example when the network drops, the running
+  system is not touched. Run `ota.sh` again.
+- To send another update file, give its path: `scripts/ota.sh <address> file.ota`.
+- If your key is not the default one, set the ssh options in
+  `ORASPI_SSH_OPTS`, for example `ORASPI_SSH_OPTS="-i $HOME/.ssh/oraspi"`.
+
+An update does not change the boot firmware (`bootcode.bin`, `start*.elf`) or
+the partition layout. To change those, flash the card. A board flashed with an
+image from before update support needs to be flashed once.
+
+How it works: `/boot` holds the firmware, `config.txt` and one folder per slot
+(`slot-a/`, `slot-b/`) with the kernel, the device trees and `cmdline.txt`.
+Partitions 2 and 3 hold the root file systems. `os_prefix` in `config.txt`
+selects the slot. For the trial, the board sets the firmware's one-shot
+`tryboot` flag: for one boot the firmware reads `tryboot.txt` (the new slot,
+with the hardware watchdog on) instead of `config.txt`. The board side is a
+busybox shell script, `oraspi-ota`, and a small C program that sets the flag.
+No other package is installed for updates.
+
 ## The system
 
 | Part | Choice |
@@ -84,8 +129,9 @@ ssh root@192.168.1.23
 | Network | `oraspi-network` starts Wi-Fi (wpa_supplicant) and Ethernet in the background. IPv4 address by DHCP (udhcpc), IPv6 addresses from router advertisements. Time sync (ntpd) starts once there is an address, because HTTPS needs a correct clock and the Pi has no RTC. |
 | SSH | dropbear, key login only. Host keys are created on the first connection. |
 | Tools | busybox (`ping`, `traceroute`, `nslookup`, `ip`, `netstat`, `wget`), `curl`, `wpa_cli`, `ssh`, `scp` |
-| Boot | No U-Boot, no splash, `boot_delay=0`, `gpu_mem=16`, kernel `quiet`. The boot partition holds only the Raspberry Pi 3 firmware. |
-| Storage | Root file system ext4, read-write. `/boot` is mounted read-only (to edit it: `mount -o remount,rw /boot`). Logs and `/tmp` are in RAM. |
+| Boot | No U-Boot, no splash, `boot_delay=0`, `gpu_mem=16`, kernel `quiet`. The boot partition holds the Raspberry Pi 3 firmware and the kernel files of each slot. |
+| Storage | Two root file systems (slot a and b), ext4, read-write. `/boot` is mounted read-only (to edit it: `mount -o remount,rw /boot`). Logs and `/tmp` are in RAM. |
+| Updates | A/B over SSH with `scripts/ota.sh`, trial boot with the firmware's `tryboot` flag and the hardware watchdog, automatic return to the previous system. |
 
 ### Security
 
@@ -100,6 +146,8 @@ ssh root@192.168.1.23
   Hotspot 2.0, so less code faces the network.
 - debugfs is not mounted, so kernel internals are not exposed.
 - The boot partition is read-only, so a power cut does not leave it dirty.
+- Updates come only over SSH, with the root key. The board checks every file of
+  an update by SHA-256.
 - All upstream sources are pinned by commit, and every download is checked
   against its checksum.
 
@@ -112,12 +160,16 @@ docker/                   build container: Dockerfile and entrypoint
 layers/meta-oraspi/       this project's Yocto layer
   conf/distro/oraspi.conf     distro settings and Raspberry Pi boot options
   conf/templates/default/     local.conf and bblayers.conf for new builds
-  files/wic/oraspi.wks        SD card layout: boot and root partitions
+  classes-recipe/             oraspi-ota-image: boot partition and update file
+  files/wic/oraspi.wks.in     SD card layout: boot partition, two root partitions
   recipes-core/images/        oraspi-image: the full package list
+  recipes-core/oraspi-ota/    update tool on the board (oraspi-ota)
   recipes-connectivity/       oraspi-config (Wi-Fi, SSH key), oraspi-network
   recipes-*/ (*.bbappend)     changes to busybox, the boot scripts, dropbear,
-                              wpa_supplicant, curl, config.txt and the kernel
+                              wpa_supplicant, curl, config.txt, fstab and the
+                              kernel
 scripts/flash.sh          write the image to an SD card (Linux, host)
+scripts/ota.sh            update a running board over SSH (host)
 .env.example              settings template
 ```
 
@@ -129,7 +181,8 @@ scripts/flash.sh          write the image to an SD card (Linux, host)
 
 - Add a package: append it to `IMAGE_INSTALL` in
   `layers/meta-oraspi/recipes-core/images/oraspi-image.bb`.
-- Change Wi-Fi or SSH settings: `./oraspi configure`, then `./oraspi build`.
+- Change Wi-Fi or SSH settings: `./oraspi configure`, then `./oraspi build`
+  and `scripts/ota.sh <address>`.
 - Update Yocto: change the commits in `layers.conf`.
 - Start the build output from scratch: `./oraspi clean`. To remove everything,
   including downloads and the cache: `docker volume rm oraspi-work`.

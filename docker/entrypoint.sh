@@ -27,13 +27,14 @@ Usage: oraspi <command>
 
 Commands (run in the build container):
   configure   Create .env with the Wi-Fi and SSH settings
-  build       Build the image and copy it to out/
+  build       Build the image and the update file and copy them to out/
   shell       Open a shell in the build environment (bitbake, devtool)
   clean       Remove the build output, keep downloads and the sstate cache
   help        Show this help
 
 Flash out/oraspi-raspberrypi3-64.wic.xz with scripts/flash.sh (Linux)
-or Raspberry Pi Imager (macOS, Windows).
+or Raspberry Pi Imager (macOS, Windows). Update a running board with
+scripts/ota.sh BOARD-ADDRESS.
 EOF
 }
 
@@ -122,9 +123,11 @@ cmd_build() {
         umask 077
         cp -L "$deploy/$IMAGE-$MACHINE.rootfs.wic.xz" "$OUT/oraspi-$MACHINE.wic.xz"
         cp -L "$deploy/$IMAGE-$MACHINE.rootfs.wic.bmap" "$OUT/oraspi-$MACHINE.wic.bmap"
+        cp -L "$deploy/$IMAGE-$MACHINE.rootfs.ota" "$OUT/oraspi-$MACHINE.ota"
     )
     echo
     echo "Image: out/oraspi-$MACHINE.wic.xz"
+    echo "Update file: out/oraspi-$MACHINE.ota"
 }
 
 cmd_shell() {

@@ -1,0 +1,426 @@
+#!/bin/sh
+# oraspi-ota: A/B updates. scripts/ota.sh on the build machine drives it over
+# SSH (see the README, "Updates over SSH").
+#
+# Slot a boots /boot/slot-a/ with the root file system on /dev/mmcblk0p2, slot
+# b boots /boot/slot-b/ with /dev/mmcblk0p3. os_prefix in /boot/config.txt
+# names the slot the board starts.
+#
+# An update is written to the slot that is not running and started once: the
+# firmware's tryboot flag makes the next boot read /boot/tryboot.txt (the new
+# slot, with the hardware watchdog on) instead of config.txt. The update is
+# kept only when ota.sh logs in to the new system and runs "commit" in time.
+# A kernel that does not start, a hang, no network or no login all end in a
+# reset, and the firmware starts the old slot again.
+#
+#   status                 show the slots
+#   prepare < MANIFEST     check an update, list the boot files already here
+#   install < BUNDLE       write an update (tar) to the other slot, reboot
+#   commit [SLOT BOOT_ID]  keep the slot that runs now (trial boot only)
+#   rollback               start the other slot once (confirm with commit)
+#   watch                  trial boot guard, started at boot
+
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+DISK=/dev/mmcblk0
+BOOT=/boot
+WORK=/tmp/oraspi-ota
+LOCK=/run/oraspi-ota.lock
+# A trial boot must be confirmed within this time after the kernel starts.
+TRIAL_SECONDS=120
+# In a trial boot the firmware starts the hardware watchdog. If nothing opens
+# /dev/watchdog within this time after boot, the board resets.
+WATCHDOG_SECONDS=60
+
+die() {
+    echo "oraspi-ota: $*" >&2
+    exit 1
+}
+
+part_of() {
+    if [ "$1" = a ]; then echo ${DISK}p2; else echo ${DISK}p3; fi
+}
+
+other() {
+    if [ "$1" = a ]; then echo b; else echo a; fi
+}
+
+running_slot() {
+    case " $(cat /proc/cmdline) " in
+    *" root=${DISK}p2 "*) echo a ;;
+    *" root=${DISK}p3 "*) echo b ;;
+    *) die "the root file system is not slot a or b" ;;
+    esac
+}
+
+# The slot a config.txt file names (os_prefix=slot-X/).
+config_slot() {
+    sed -n 's|^os_prefix=slot-\([ab]\)/$|\1|p' "$1"
+}
+
+committed_slot() {
+    s=$(config_slot $BOOT/config.txt)
+    case "$s" in
+    a | b) echo $s ;;
+    *) die "$BOOT/config.txt does not name one slot" ;;
+    esac
+}
+
+uptime_s() {
+    read -r up _ < /proc/uptime
+    echo ${up%.*}
+}
+
+boot_id() {
+    cat /proc/sys/kernel/random/boot_id
+}
+
+sha() {
+    sha256sum "$1" | cut -d' ' -f1
+}
+
+# The lines the build adds for slot a (oraspi-ota-image.bbclass).
+slot_config() {
+    cat "$1"
+    printf '\n[all]\nos_prefix=slot-%s/\n' "$2"
+}
+
+slot_cmdline() {
+    sed "s|root=${DISK}p2|root=$(part_of "$2")|" "$1"
+}
+
+lock() {
+    exec 9> $LOCK
+    if [ "${1:-}" = wait ]; then
+        flock 9
+    else
+        flock -n 9 || die "another oraspi-ota command is running"
+    fi
+}
+
+# Write out cached data and drop it, so the next read comes from the card.
+flush() {
+    sync
+    echo 3 > /proc/sys/vm/drop_caches
+}
+
+BOOT_RW=
+boot_rw() {
+    mount -o remount,rw $BOOT
+    BOOT_RW=1
+}
+
+boot_ro() {
+    sync
+    mount -o remount,ro $BOOT
+    BOOT_RW=
+}
+
+cleanup() {
+    cd /
+    if mountpoint -q $WORK/mnt 2> /dev/null; then umount $WORK/mnt; fi
+    if [ -n "$BOOT_RW" ]; then boot_ro; fi
+    rm -rf $WORK
+}
+
+check_idle() {
+    running=$(running_slot)
+    committed=$(committed_slot)
+    [ "$running" = "$committed" ] ||
+        die "slot $running is on trial. Confirm it (oraspi-ota commit) or reboot to go back to slot $committed."
+}
+
+check_manifest() {
+    [ "$(sed -n 1p "$1")" = "oraspi-ota 1" ] || die "this is not an oraspi update, or a newer format"
+    [ -f $BOOT/slot-$running/manifest ] || die "slot $running has no manifest"
+    m=$(sed -n 's/^machine //p' "$1")
+    here=$(sed -n 's/^machine //p' $BOOT/slot-$running/manifest)
+    [ "$m" = "$here" ] || die "the update is for \"$m\", this board is \"$here\""
+}
+
+check_path() {
+    case "$1" in
+    '' | /* | *..*) die "bad path in the manifest: $1" ;;
+    esac
+}
+
+# Start the other slot once: tryboot.txt is its config.txt with the watchdog.
+start_trial() {
+    boot_rw
+    { cat $BOOT/slot-$1/config.txt; echo "kernel_watchdog_timeout=$WATCHDOG_SECONDS"; } > $BOOT/tryboot.txt
+    boot_ro
+    flush
+    [ "$(config_slot $BOOT/tryboot.txt)" = "$1" ] && grep -qx "kernel_watchdog_timeout=$WATCHDOG_SECONDS" $BOOT/tryboot.txt ||
+        die "$BOOT/tryboot.txt does not read back correctly"
+    oraspi-tryboot || die "could not set the firmware's tryboot flag"
+    echo "Rebooting into slot $1 for a trial boot."
+    cd /
+    setsid sh -c 'sleep 1; exec reboot' < /dev/null > /dev/null 2>&1 &
+}
+
+cmd_status() {
+    running=$(running_slot)
+    committed=$(committed_slot)
+    for s in a b; do
+        v=$(sed -n 's/^version //p' $BOOT/slot-$s/manifest 2> /dev/null || true)
+        state=
+        if [ $s = "$running" ]; then state="$state, running"; fi
+        if [ $s = "$committed" ]; then state="$state, default"; fi
+        echo "Slot $s: ${v:-no system}$state"
+    done
+    if [ "$running" != "$committed" ]; then
+        echo "Slot $running is on trial: it must be confirmed within $TRIAL_SECONDS s after boot."
+    fi
+}
+
+cmd_prepare() {
+    lock
+    check_idle
+    rm -rf $WORK
+    mkdir -m 700 $WORK
+    cat > $WORK/manifest
+    check_manifest $WORK/manifest
+    echo "target $(other $running)"
+    echo "boot_id $(boot_id)"
+    if cmp -s $WORK/manifest $BOOT/slot-$running/manifest; then echo "running-same"; fi
+    while read -r kind sum size path; do
+        [ "$kind" = boot ] || continue
+        check_path "$path"
+        # A hint only: install checks the checksum of every file it uses.
+        for s in a b; do
+            if [ -f "$BOOT/slot-$s/$path" ] && grep -qxF "boot $sum $size $path" $BOOT/slot-$s/manifest 2> /dev/null; then
+                echo "have $path"
+                break
+            fi
+        done
+    done < $WORK/manifest
+}
+
+cmd_install() {
+    lock
+    check_idle
+    target=$(other $running)
+    tpart=$(part_of $target)
+    # Never write to the running system or a mounted partition.
+    dev=$((0x$(stat -c %t $tpart) * 256 + 0x$(stat -c %T $tpart)))
+    [ "$dev" != "$(stat -c %d /)" ] || die "$tpart is the running system"
+    if grep -q "^$tpart " /proc/mounts; then die "$tpart is mounted"; fi
+
+    rm -rf $WORK
+    mkdir -m 700 $WORK
+    cd $WORK
+    tar -xf - || die "the update did not arrive complete"
+    [ -f manifest ] || die "the update has no manifest"
+    check_manifest manifest
+
+    # Unpack and check every file. A boot file that is not in the update is
+    # taken from a slot on the board, if it has the same checksum.
+    mkdir new
+    rsum= rsize= firmware=
+    while read -r kind sum size path; do
+        case "$kind" in
+        rootfs)
+            rsum=$sum rsize=$size
+            ;;
+        config | cmdline)
+            check_path "$path"
+            gunzip -c "$path.gz" > "$path"
+            [ "$(sha "$path")" = "$sum" ] || die "$path is damaged"
+            slot_$kind "$path" $target > "new/$path"
+            ;;
+        boot)
+            check_path "$path"
+            mkdir -p "$(dirname "new/$path")"
+            if [ -f "boot/$path.gz" ]; then
+                gunzip -c "boot/$path.gz" > "new/$path"
+                rm "boot/$path.gz"
+                [ "$(sha "new/$path")" = "$sum" ] || die "$path is damaged"
+            else
+                found=
+                for s in a b; do
+                    [ -f "$BOOT/slot-$s/$path" ] || continue
+                    cp "$BOOT/slot-$s/$path" "new/$path"
+                    if [ "$(sha "new/$path")" = "$sum" ]; then
+                        found=1
+                        break
+                    fi
+                done
+                [ -n "$found" ] || die "$path is not in the update and not on the board"
+            fi
+            ;;
+        firmware)
+            [ -f "$BOOT/$path" ] && [ "$(sha "$BOOT/$path")" = "$sum" ] || firmware="$firmware $path"
+            ;;
+        esac
+    done < manifest
+    [ -n "$rsum" ] && [ -f new/config.txt ] && [ -f new/cmdline.txt ] && [ -f new/kernel8.img ] ||
+        die "the update is incomplete"
+    [ "$(config_slot new/config.txt)" = "$target" ] || die "config.txt does not name slot $target"
+    case " $(cat new/cmdline.txt) " in
+    *" root=$tpart "*) ;;
+    *) die "cmdline.txt does not start $tpart" ;;
+    esac
+    psize=$(($(cat /sys/class/block/${tpart#/dev/}/size) * 512))
+    [ "$rsize" -le "$psize" ] || die "the root file system ($rsize bytes) does not fit in $tpart"
+    [ $((rsize % 1048576)) -eq 0 ] || die "the root file system is not a whole number of MiB"
+
+    # From here the target slot is not a system until its manifest is back:
+    # the manifest is written last.
+    boot_rw
+    rm -f $BOOT/tryboot.txt
+    rm -rf $BOOT/slot-$target
+    boot_ro
+
+    # Root file system: write it, then read it back from the card.
+    t=$(uptime_s)
+    gunzip -c rootfs.ext4.gz > $tpart || die "writing $tpart failed"
+    rm rootfs.ext4.gz
+    flush
+    [ "$(dd if=$tpart bs=1M count=$((rsize / 1048576)) 2> /dev/null | sha256sum | cut -d' ' -f1)" = "$rsum" ] ||
+        die "$tpart does not read back correctly. The card may be failing."
+
+    # Keep the SSH host keys, so clients see the same board after the update.
+    mkdir mnt
+    mount -t ext4 $tpart mnt || die "the new root file system does not mount"
+    mkdir -p mnt/etc/dropbear
+    for k in /etc/dropbear/*_host_key; do
+        if [ -f "$k" ]; then cp -p "$k" mnt/etc/dropbear/; fi
+    done
+    umount mnt
+    echo "Root file system: $((rsize / 1048576)) MiB written to $tpart and checked in $(($(uptime_s) - t)) s."
+
+    # Boot files: write slot-X, then read every file back from the card.
+    t=$(uptime_s)
+    need=$(du -sk new | cut -f1)
+    free=$(df -k $BOOT | awk 'NR == 2 { print $4 }')
+    [ "$need" -lt "$free" ] || die "not enough space on $BOOT"
+    boot_rw
+    cp -r new $BOOT/slot-$target
+    boot_ro
+    flush
+    (cd new && find . -type f) > files
+    while read -r f; do
+        cmp -s "new/$f" "$BOOT/slot-$target/$f" || die "$BOOT/slot-$target/$f does not read back correctly"
+    done < files
+    boot_rw
+    cp manifest $BOOT/slot-$target/manifest
+    boot_ro
+    flush
+    cmp -s manifest $BOOT/slot-$target/manifest || die "$BOOT/slot-$target/manifest does not read back correctly"
+    echo "Boot files: written to $BOOT/slot-$target and checked in $(($(uptime_s) - t)) s."
+
+    if [ -n "$firmware" ]; then
+        echo "Note: the boot firmware of this build differs from the card's ($firmware )."
+        echo "Updates keep the firmware on the card. Flash the card to change it."
+    fi
+    start_trial $target
+}
+
+cmd_commit() {
+    lock wait
+    running=$(running_slot)
+    committed=$(committed_slot)
+    if [ $# -eq 2 ]; then
+        if [ "$(boot_id)" = "$2" ]; then
+            echo "The board has not restarted yet."
+            exit 3
+        fi
+        if [ "$running" != "$1" ]; then
+            echo "Slot $1 did not start. The board runs slot $running."
+            exit 4
+        fi
+    fi
+    if [ "$running" = "$committed" ]; then
+        echo "Slot $running is the default."
+        return
+    fi
+    if [ "$(uptime_s)" -ge $TRIAL_SECONDS ]; then
+        echo "Too late: the trial time is over. The board goes back to slot $committed."
+        exit 4
+    fi
+    [ "$(config_slot $BOOT/slot-$running/config.txt)" = "$running" ] ||
+        die "$BOOT/slot-$running/config.txt does not name slot $running"
+    # Replace config.txt by a rename, so it is never half written.
+    boot_rw
+    cp $BOOT/slot-$running/config.txt $BOOT/config.tmp
+    sync
+    mv $BOOT/config.tmp $BOOT/config.txt
+    rm -f $BOOT/tryboot.txt
+    boot_ro
+    [ "$(committed_slot)" = "$running" ] || die "config.txt was not updated"
+    echo "Slot $running is now the default. Slot $(other $running) keeps the previous system."
+}
+
+cmd_rollback() {
+    lock
+    check_idle
+    target=$(other $running)
+    dir=$BOOT/slot-$target
+    [ -f $dir/manifest ] && [ -f $dir/config.txt ] || die "slot $target has no system"
+    [ "$(config_slot $dir/config.txt)" = "$target" ] || die "$dir/config.txt does not name slot $target"
+    while read -r kind sum size path; do
+        if [ "$kind" = boot ]; then
+            [ -f "$dir/$path" ] && [ "$(sha "$dir/$path")" = "$sum" ] || die "slot $target: $path is missing or damaged"
+        fi
+    done < $dir/manifest
+    blkid $(part_of $target) | grep -q 'TYPE="ext4"' || die "slot $target has no root file system"
+    echo "target $target"
+    echo "boot_id $(boot_id)"
+    start_trial $target
+}
+
+# Trial boot guard. On a normal boot it ends at once. On a trial boot it feeds
+# the watchdog the firmware started, until the slot is confirmed. If that does
+# not happen in time, it reboots, and the firmware starts the default slot.
+cmd_watch() {
+    running=$(running_slot)
+    committed=$(committed_slot)
+    [ "$running" != "$committed" ] || exit 0
+    echo "oraspi-ota: trial boot of slot $running. It is kept only if it is confirmed within $TRIAL_SECONDS s." > /dev/console
+    if [ -c /dev/watchdog ]; then
+        exec 3> /dev/watchdog
+    else
+        echo "oraspi-ota: no /dev/watchdog. Only the time limit guards this trial." > /dev/console
+        exec 3> /dev/null
+    fi
+    while :; do
+        printf . >&3
+        if [ "$(committed_slot)" = "$running" ]; then
+            # "V" before close stops the watchdog.
+            printf V >&3
+            exec 3>&-
+            echo "oraspi-ota: slot $running confirmed." > /dev/console
+            exit 0
+        fi
+        if [ "$(uptime_s)" -ge $TRIAL_SECONDS ]; then
+            lock wait
+            if [ "$(committed_slot)" != "$running" ]; then
+                echo "oraspi-ota: slot $running was not confirmed in time. Going back to slot $committed." > /dev/console
+                reboot
+                # The watchdog stays open without a ping: if the reboot hangs,
+                # it resets the board. The lock is closed, so /run can be
+                # remounted read-only at shutdown.
+                exec sleep 3600 9>&-
+            fi
+            exec 9>&-
+        fi
+        sleep 2
+    done
+}
+
+cmd=${1:-}
+[ $# -eq 0 ] || shift
+case "$cmd" in
+status) cmd_status ;;
+watch) cmd_watch ;;
+prepare | install | commit | rollback)
+    trap cleanup EXIT
+    trap 'exit 1' HUP INT TERM
+    cmd_$cmd "$@"
+    ;;
+*)
+    echo "Usage: oraspi-ota status|prepare|install|commit [SLOT BOOT_ID]|rollback|watch" >&2
+    exit 2
+    ;;
+esac
