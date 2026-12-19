@@ -15,9 +15,9 @@ Docker on Linux, macOS and Windows.**
 |---|---|
 | System | busybox init, no systemd, no udev. SSH answers about 10 s after power on. 26 MB image, 58 MB root file system, 56 MB of RAM in use without a model. |
 | Updates | Two systems on the card. A new build goes to the running board over SSH in about 40 s. Every file is checked by SHA-256. The new system runs once as a trial under the hardware watchdog and is kept only if it answers over SSH. Otherwise the board returns to the previous system. |
-| Security | SSH with keys only. Port 22 is the only open port by default. The boot partition is read-only. The image holds the WPA hash, not the Wi-Fi passphrase. |
+| Security | SSH with keys only. Only SSH (port 22) and the key pairing (port 8022) are open by default. The boot partition is read-only. The image holds the WPA hash, not the Wi-Fi passphrase. |
 | Language model | llama.cpp runs a small model on the board, with no cloud. A home command becomes a tool call in about 3.5 s. |
-| Assistant | A chat in the terminal or at `https://oraspi.local` that knows the date and time and keeps a memory of facts about its owner. |
+| Assistant | A chat in the terminal or at `https://oraspi.local` for one owner. It keeps a memory of facts about them, reads their files, searches the web, and can pass work to free remote models. Its first screen is a briefing of news picked for the owner, readable on the page. |
 | Build | One command, in Docker. Yocto 6.0 LTS and all sources are pinned by commit. The build has no warnings. |
 
 ## Contents
@@ -421,7 +421,7 @@ the model cannot do by itself:
 - **Memory.** It learns lasting facts about you from what you write (name,
   home, job, family, likes, habits) and gives them to the model in every new
   conversation. `remember that ...` keeps a note word for word. The memory is
-  one file, `/data/brain/memory.json`, with at most 40 facts. A fact that says
+  one file, `/data/brain/memory.json`, with at most 300 facts. A fact that says
   nearly the same as an old one replaces it. Updates keep the file.
 - **Your files.** `./oraspi ai learn PATH` sends a text file, or all text
   files of a folder (`.md`, `.txt`, `.rst`, `.org`, `.csv`, `.log`). The board
@@ -535,6 +535,42 @@ The files are never sent. The sorting also fills the memory, on the board:
   and plans. It is made again when facts change, shown on top of the panel,
   and given to the model for every message about you, so an answer tells who
   and what belongs together and does not list loose facts.
+- **Where it is from.** An answer that used your memory says so: "From your
+  memory, N facts" and "written by MODEL". The facts come from the board;
+  the model only puts them into words.
+- **A sign.** Under an answer, `memorized: ...` shows each fact that went
+  into the memory with this message.
+- **Nothing lost.** A message with a word for yourself in it (I, my, me...)
+  always gets a look for facts. When the remote model found nothing in such
+  a statement, or has no requests left, the model on the board looks while
+  the answer is written.
+- **Other words for a question,** so "what age am I" finds a fact that says
+  "29 years old".
+- **Your interests.** The third message about a subject adds a fact such as
+  "The user often asks about cooking".
+
+Each answer from the remote model is also kept on the board (the newest 300,
+listed as `internet/answers`) for when the internet is away. An answer from
+the remote model is marked `from: internet: MODEL`. Without a network, or
+when the service refuses a request, the board answers by itself.
+
+#### The chat page
+
+Answers on the chat page come as formatted text: lists,
+tables for things that compare, code. Under each answer are the model, the
+web pages it used as links, what went into the memory, and the time it
+took. It fits a phone and follows the light or dark setting of the device.
+**New chat** starts a conversation with a context of its own; the last
+three before it stay under **Chats**, kept in the browser. A line at the
+foot of the page shows the board live: processor, heat, memory, storage,
+ping, Wi-Fi signal and how many remote models can be asked.
+
+The header has three buttons: a new conversation, the last conversations,
+and the panel with the tabs **Memory**, **Files** and **Saved**. The colours
+of the glow behind the first screen change at every visit.
+
+The first screen is made for you:
+
 - **For you today.** The first screen is a briefing made for you. Twice a
   day a remote model lays out what you read, from the profile, from what you
   ask about and from the stories you keep: eight to ten areas (such as
@@ -563,32 +599,9 @@ The files are never sent. The sorting also fills the memory, on the board:
   **Saved** tab of the panel. Keeping a story also writes one fact for its
   topic into the memory ("The user is interested in ..."), so the profile
   and the next briefing follow what you keep.
-- **Where it is from.** An answer that used your memory says so: "From your
-  memory, N facts" and "written by MODEL". The facts come from the board;
-  the model only puts them into words.
-- **The page.** Answers on the chat page come as formatted text: lists,
-  tables for things that compare, code. Under each answer are the model, the
-  web pages it used as links, what went into the memory, and the time it
-  took. It fits a phone and follows the light or dark setting of the device.
-  **New chat** starts a conversation with a context of its own; the last
-  three before it stay under **Chats**, kept in the browser. A line at the
-  foot of the page shows the board live: processor, heat, memory, storage,
-  ping, Wi-Fi signal and how many remote models can be asked.
-- **A sign.** Under an answer, `memorized: ...` shows each fact that went
-  into the memory with this message.
-- **Nothing lost.** A message with a word for yourself in it (I, my, me...)
-  always gets a look for facts. When the remote model found nothing in such
-  a statement, or has no requests left, the model on the board looks while
-  the answer is written.
-- **Other words for a question,** so "what age am I" finds a fact that says
-  "29 years old".
-- **Your interests.** The third message about a subject adds a fact such as
-  "The user often asks about cooking".
 
-Each answer from the remote model is also kept on the board (the newest 300,
-listed as `internet/answers`) for when the internet is away. An answer from
-the remote model is marked `from: internet: MODEL`. Without a network, or
-when the service refuses a request, the board answers by itself.
+The profile, the briefing, the shelf and the kept stories are files in
+`/data/brain`, beside the memory, and stay through updates.
 
 #### Answers that know you
 
@@ -604,6 +617,11 @@ question about dinner sends what the memory holds about food, not about your
 health. Files stay on the board, and a question that a file answers is still
 answered there. `oraspi-llm share off` goes back, and is the default.
 
+Sharing also turns on the profile and the briefing. For the profile a remote
+model reads all facts of the memory, when they change. For the briefing it
+reads the profile, the subjects you ask about and the titles of the stories
+you kept, twice a day.
+
 #### Web search
 
 The remote model answers from what it knows. When a message needs facts that
@@ -618,6 +636,7 @@ once:
 | The three best pages of those results | the part that holds the search words, tables too |
 | Wikipedia API | background |
 | Google News feed | news of the last days |
+| Bing News feed | news with the address of the paper, for the briefing |
 | OpenStreetMap (Nominatim) | places and addresses |
 
 None of them needs an account or a key. Only the search words leave the
@@ -626,6 +645,9 @@ answer from it, marked `from: internet: MODEL, web: SITES`. A search takes 1
 to 4 s and is kept for 15 minutes. The DuckDuckGo page is made for people,
 not for programs, so it can change or refuse; then the search tool of the
 service is used when one is set, which costs about 10000 tokens.
+
+For the briefing the search asks only the two news feeds, and it reads the
+page of a story when you open it on the chat page.
 
 `oraspi-keep` runs the model server, the assistant and the search. It starts
 one again within 3 seconds when it stops. The assistant and the search are
@@ -836,8 +858,15 @@ small C program that sets the `tryboot` flag. No other package is installed.
   `oraspi-llm lan on`, everyone on the local network can read and change
   them through the chat page. With a remote model set up, each message goes
   to that service for sorting, and general ones for the answer. After
-  `oraspi-llm share on` the facts that fit a message go with it. Its API key
-  is kept in the same directory.
+  `oraspi-llm share on` the facts that fit a message go with it, and all
+  facts go to a remote model when the profile is made. Its API key is kept
+  in the same directory.
+- The search sends only search words to its sources. For the briefing these
+  are the names of what you follow. A story that you open is fetched by the
+  board, so the site sees the board and not your browser; only the picture
+  of the story is loaded by the browser from the site. The board fetches
+  only pages of stories it showed or kept, and no address on the local
+  network.
 - `root` has no password on the serial console. Only someone with physical
   access to the board can use it.
 - Only the WPA hash of the Wi-Fi passphrase goes into the image. The passphrase
