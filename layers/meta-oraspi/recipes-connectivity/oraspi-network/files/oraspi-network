@@ -30,6 +30,9 @@ dhcp() {
 wifi() {
     wait_iface wlan0 100 || { echo "oraspi-network: no wlan0" > /dev/console; return; }
     ip link set wlan0 up
+    # With power save the chip misses multicast packets now and then, and
+    # the board is not found by its name (mDNS).
+    iw dev wlan0 set power_save off
     wpa_supplicant -B -i wlan0 -c $WPA_CONF -P $RUN/wpa_supplicant.wlan0.pid
     # Start DHCP once the link is authorized, so no DISCOVER is lost.
     i=0

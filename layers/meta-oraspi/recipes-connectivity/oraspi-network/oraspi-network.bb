@@ -16,4 +16,4 @@ do_install() {
     install -D -m 0755 ${UNPACKDIR}/90oraspi ${D}${sysconfdir}/udhcpc.d/90oraspi
 }
 
-RDEPENDS:${PN} = "busybox busybox-udhcpc wpa-supplicant oraspi-config"
+RDEPENDS:${PN} = "busybox busybox-udhcpc wpa-supplicant iw oraspi-config"
