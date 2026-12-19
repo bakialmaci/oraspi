@@ -196,6 +196,18 @@
   .story .foot button.star.on svg { fill: currentColor; }
   .story .foot button.star svg { width: 15px; height: 15px; transition: transform .2s; }
   .story .foot button.star:active svg { transform: scale(1.35); }
+  /* What could be asked: opens over the message box when it is pressed while empty. */
+  #composer { position: relative; max-width: 780px; margin: 0 auto; }
+  #suggest { position: absolute; left: 0; right: 0; bottom: calc(100% + 10px); z-index: 2; background: var(--panel);
+             border: 1px solid var(--line); border-radius: 20px; box-shadow: 0 18px 50px rgba(0, 0, 0, .35);
+             padding: 12px 16px 4px; max-height: min(52vh, 420px); overflow-y: auto; transform-origin: 50% 100%;
+             animation: unfold .22s cubic-bezier(.2, .8, .2, 1) both; }
+  #suggest[hidden] { display: none; }
+  @keyframes unfold { from { opacity: 0; transform: translateY(10px) scale(.98); } }
+  #suggest p { margin: 0 0 8px; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--soft); }
+  #suggest .ideas button { padding: 12px 2px; }
+  #suggest .ideas button:last-child { border-bottom: 0; }
+  #suggest .ideas b { font-size: clamp(15.5px, 4.2vw, 17px); }
   .ideas { margin: 0; border-top: 1px solid var(--line); }
   .ideas button { display: flex; align-items: baseline; gap: 16px; width: 100%; background: transparent; border: 0;
                   border-bottom: 1px solid var(--line); padding: 15px 2px; text-align: left; min-width: 0;
@@ -415,19 +427,20 @@
           <button id="feed-make" type="button" title="Look for news again"><svg><use href="#i-again"/></svg>Refresh</button></div>
         <div class="stories" id="stories"></div>
       </div>
-      <div class="part"><h2>Try asking</h2><small></small></div>
-      <div class="ideas" id="ideas"></div>
     </section>
   </div>
 </main>
 
 <footer>
+  <div id="composer">
+  <div id="suggest" hidden><p>Try asking</p><div class="ideas" id="ideas"></div></div>
   <form id="form">
     <button class="round" id="pick" type="button" title="Give the assistant a file of yours: text or PDF"><svg><use href="#i-clip"/></svg></button>
     <textarea id="text" rows="1" autocomplete="off" autofocus placeholder="Ask anything"></textarea>
     <button class="round" id="send" title="Send"><svg><use id="send-icon" href="#i-send"/></svg></button>
     <input id="files" type="file" multiple hidden accept=".pdf,.txt,.md,.markdown,.rst,.org,.csv,.log,text/*">
   </form>
+  </div>
   <div id="stats" title="The board, live"></div>
 </footer>
 <div id="chats" hidden></div>
@@ -809,8 +822,14 @@ async function welcome() {
     b.appendChild(el("b", "", ask_));
     b.appendChild(el("span", "", why));
     b.appendChild(icon("arrow"));
-    b.addEventListener("click", () => { if (!stop) ask(ask_); });
+    // The box keeps the cursor while a line is pressed.
+    b.addEventListener("mousedown", e => e.preventDefault());
+    b.addEventListener("click", () => { suggest(false); if (!stop) ask(ask_); });
   });
+}
+
+function suggest(on) {
+  $("suggest").hidden = !(on && !text.value.trim() && !stop && $("ideas").children.length);
 }
 
 // --- Markdown to elements. Text is only ever set as text, never as HTML.
@@ -976,6 +995,7 @@ function redraw() {
 }
 
 async function ask(msg) {
+  $("suggest").hidden = true;
   hello.hidden = true;
   document.body.classList.add("talk");
   turns.push({role: "user", content: msg, time: now()});
@@ -1329,6 +1349,10 @@ function grow() {
   text.style.height = text.scrollHeight + "px";
 }
 text.addEventListener("input", grow);
+// Pressed while empty, the box shows what could be asked; typing puts it away.
+text.addEventListener("click", () => suggest(true));
+text.addEventListener("input", () => suggest(true));
+text.addEventListener("blur", () => setTimeout(() => suggest(false), 120));
 text.addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("form").requestSubmit(); }
 });
@@ -1354,6 +1378,7 @@ $("reader").addEventListener("click", e => { if (e.target === $("reader")) close
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
   if (!$("reader").hidden) { closeReader(); return; }
+  if (!$("suggest").hidden) { suggest(false); return; }
   if (stop) stop.abort(); else drawer(false);
 });
 </script>

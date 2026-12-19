@@ -545,7 +545,8 @@ The files are never sent. The sorting also fills the memory, on the board:
   were shown before stay out, so every refresh brings other areas and other
   news. All branches are searched at the same time: the headlines show as
   soon as a search comes back, and the written stories take their place.
-  Under it are three requests thought up for you and your day. It needs
+  A press on the empty message box opens a short list of requests thought
+  up for you and your day; typing puts it away. It needs
   `oraspi-llm share on`.
 - **Read it here.** A press on a story opens it in a sheet over the page:
   the board fetches the article and shows its picture, title, paper, date,
