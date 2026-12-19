@@ -42,6 +42,7 @@ model on the board when that one found nothing or did not answer.
                     {"edit": ID, "text": TEXT, "group": GROUP}
   GET  /feed        news and ideas for the owner, for the first screen
   POST /feed        start making them again; GET /feed shows them as they come
+  POST /feed/more   {"have": [URL]} the next stories for a reader who scrolls on
   GET  /story?url=  the article behind a story, to read on the page
   GET  /starred     the answers the owner kept
   POST /starred     {"save": {"question", "answer", "by"}} or {"remove": ID}
@@ -1138,8 +1139,100 @@ class Shelf:
         with self.lock:
             return len(self.all)
 
+    def get(self, url):
+        with self.lock:
+            return self.all.get(url)
+
+    def free(self, without):
+        """How many kept stories were not shown yet."""
+        with self.lock:
+            return sum(1 for u in self.all if u not in without)
+
 
 shelf = Shelf()
+
+
+def as_story(area, name, r, title="", summary=""):
+    """A search result as a story of the briefing. Without a written title
+    and summary it is the headline as the paper gave it, and the line of
+    text that came with it."""
+    paper = (r.get("paper") or "")[:40]
+    if not title:
+        title = r["title"]
+        if paper and title.endswith(" - " + paper):
+            title = title.rpartition(" - ")[0]
+        text = " ".join((r.get("text") or "").split())
+        # A news feed gives a line of the story, or only its date.
+        summary = text[:300] if len(text) > 60 else ""
+    return {"area": area, "date": (r.get("date") or "")[:40], "topic": name, "title": title[:120],
+            "summary": summary[:400], "url": r["url"], "full": r.get("title", "")[:200],
+            "host": paper or host(r["url"]), "source": r["source"]}
+
+
+def gather(area, name, words):
+    """Search one branch for news and put all of it on the shelf."""
+    got = look_up(words, news=True)
+    if len(got) < 4:
+        # Narrow search words bring little: the plain name of the branch brings more.
+        got += [r for r in look_up("%s %s" % (area, name), news=True) if r.get("url") not in {g.get("url") for g in got}]
+    found = [r for r in got if r.get("url") and r.get("source") == "news" and r.get("title")]
+    shelf.add([as_story(area, name, r) for r in found])
+    return found
+
+
+scroll_lock = threading.Lock()
+stocking = threading.Lock()
+
+
+def feed_state(change):
+    """Change the kept briefing in place, under one lock."""
+    with scroll_lock:
+        kept = feed()
+        if not kept:
+            return {}
+        change(kept)
+        with open(FEED + ".new", "w") as f:
+            json.dump(kept, f)
+        os.replace(FEED + ".new", FEED)
+        return kept
+
+
+def stock_up():
+    """Fill the shelf for a reader who scrolls on: search the next branches,
+    the ones shown longest ago, all at the same time. No model is asked, so
+    this costs no requests."""
+    if not stocking.acquire(blocking=False):
+        return
+    try:
+        kept = feed()
+        picked = feed_pick(kept.get("tree", []), kept.get("shown", {}))
+        workers = [threading.Thread(target=gather, args=p) for p in picked]
+        for t in workers:
+            t.start()
+        for t in workers:
+            t.join()
+        now = int(time.time())
+        feed_state(lambda f: f.setdefault("shown", {}).update({a + "/" + n: now for a, n, _ in picked}))
+    except Exception:  # the next scroll tries again
+        pass
+    finally:
+        stocking.release()
+
+
+def feed_more(have, most=6):
+    """The next stories for a reader who scrolls on: from the shelf, ones
+    that were not shown yet, mixed over the topics. When the shelf runs
+    low, more is searched behind this answer."""
+    seen = set(feed().get("seen", [])) | set(have)
+    stories = shelf.take(seen, most=most)
+    if stories:
+        urls = [s["url"] for s in stories]
+        feed_state(lambda f: f.update(seen=(urls + f.get("seen", []))[:1500]))
+    low = shelf.free(seen | {s["url"] for s in stories}) < 2 * most
+    if low:
+        threading.Thread(target=stock_up, daemon=True).start()
+    # wait: nothing now, but a search is on its way.
+    return {"stories": mixed(stories), "wait": not stories and (low or stocking.locked())}
 
 
 def mixed(stories):
@@ -1239,8 +1332,7 @@ def feed_topic(conf, area, name, words, before):
         got += [r for r in look_up("%s %s" % (area, name), news=True) if r.get("url") not in {g.get("url") for g in got}]
     found = [r for r in sorted(got, key=lambda r: order.get(r.get("source"), 9))
              if r.get("url") and r.get("source") in order]
-    bare = lambda r: story(r, r["title"].rpartition(" - ")[0] if r.get("paper")
-                           and r["title"].endswith(" - " + r["paper"]) else r["title"], "")
+    bare = lambda r: as_story(area, name, r)
     shelf.add([bare(r) for r in found if r["source"] == "news" and r.get("title")])
     fresh = [r for r in found if r["url"] not in before]
     if not fresh:
@@ -1334,7 +1426,7 @@ def build_feed(conf, force=False):
             shown[area + "/" + name] = int(now)
         with open(FEED + ".new", "w") as f:
             json.dump({"at": int(now), "stories": stories, "ideas": ideas, "tree": tree, "planned": planned,
-                       "shown": shown, "seen": ([s["url"] for s in stories] + old.get("seen", []))[:400]}, f)
+                       "shown": shown, "seen": ([s["url"] for s in stories] + feed().get("seen", []))[:1500]}, f)
         os.replace(FEED + ".new", FEED)
         return True
     finally:
@@ -1680,7 +1772,8 @@ class Handler(BaseHTTPRequestHandler):
                 # The article behind a story of the briefing or a kept one,
                 # and no other page: the board is not a way to fetch any address.
                 url = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("url", [""])[0]
-                known = [s for s in feed_now().get("stories", []) + saved() if s.get("url") == url]
+                known = [s for s in feed_now().get("stories", []) + saved() + [shelf.get(url) or {}]
+                         if s.get("url") == url]
                 if not known:
                     self.reply(404, {"error": "not a story of the briefing"})
                 else:
@@ -1744,6 +1837,10 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(200, {"removed": drop_story(req["remove"]), "saved": saved()})
                 else:
                     self.reply(400, {"error": "save or remove"})
+            elif self.path == "/feed/more":
+                req = json.loads(self.body(200000))
+                have = [u for u in req.get("have", []) if isinstance(u, str)][:600]
+                self.reply(200, feed_more(have))
             elif self.path == "/feed":
                 # It is made behind this answer: GET /feed shows it as it grows.
                 threading.Thread(target=build_feed, args=(remote_settings(), True), daemon=True).start()

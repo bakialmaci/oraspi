@@ -600,6 +600,11 @@ The first screen is made for you:
   three days, shown or not. A round that brings little new, or a search
   that does not answer, is filled from the shelf with stories that were not
   shown yet, so the screen stays full.
+- **Scroll on.** At the end of the list more stories come by themselves,
+  for as long as you scroll: unseen ones from the shelf, mixed over the
+  topics. When the shelf runs low the board searches the next branches
+  behind your reading. These come as the papers wrote them, a headline and
+  often a line of text; no model is asked, so scrolling costs no requests.
 - **Saved.** The star on a story keeps it; the kept stories are in the
   **Stories** tab of the panel. Keeping a story also writes one fact for its
   topic into the memory ("The user is interested in ..."), so the profile

@@ -187,6 +187,11 @@
     #reader-foot span { display: none; }
     #reader-foot a span { display: inline; }
   }
+  #more-stories { border-top: 0; }
+  /* After the wide first story, a last one that stands alone takes the whole row. */
+  #stories .story:last-child:nth-child(even) { grid-column: 1 / -1; }
+  #feed-end { min-height: 60px; padding: 18px 0 30px; color: var(--soft); font-size: 13px; text-align: center; }
+  #feed-end .stories { border-top: 0; text-align: left; }
   .stories.one { grid-template-columns: minmax(0, 1fr); }
   .stories.one .story a.title { font-size: 17px; }
   .story .foot button.star { margin-left: 0; color: var(--soft); }
@@ -452,6 +457,8 @@
           <button id="saved-open" type="button" title="Stories you kept"><svg><use href="#i-star"/></svg><span id="saved-count">Saved</span></button>
           <button id="feed-make" type="button" title="Look for news again"><svg><use href="#i-again"/></svg>Refresh</button></div>
         <div class="stories" id="stories"></div>
+        <div class="stories" id="more-stories"></div>
+        <div id="feed-end"></div>
       </div>
     </section>
   </div>
@@ -641,10 +648,55 @@ async function watchFeed() {
     if (!news.building) break;
   }
   watching = false;
+  if ($("feed-end").getBoundingClientRect().top < innerHeight + 300) loadMore();
 }
+
+// Scrolling on brings more: the next stories come when the end of the list
+// comes into view, for as long as the board has any.
+let more = {busy: false, done: false, tries: 0};
+
+function resetMore() {
+  more = {busy: false, done: false, tries: 0};
+  $("more-stories").textContent = "";
+  $("feed-end").textContent = "";
+}
+
+async function loadMore() {
+  if (more.busy || more.done || watching || hello.hidden || $("briefing").hidden) return;
+  more.busy = true;
+  const end = $("feed-end");
+  if (!end.firstChild) {
+    const wait = end.appendChild(el("div", "stories"));
+    for (let n = 0; n < 2; n++) {
+      const ghost = wait.appendChild(el("article", "story ghost"));
+      for (const part of ["a", "b", "c"]) ghost.appendChild(el("i", part));
+    }
+  }
+  let got = {};
+  try {
+    const have = [...document.querySelectorAll("#briefing .star")].map(b => b.dataset.url);
+    got = await (await api("feed/more", {have})).json();
+  } catch (e) { got = {wait: true}; }
+  const list = got.stories || [];
+  for (const story of list) {
+    const card = $("more-stories").appendChild(storyCard(story, false));
+    shown.add(story.url + story.title);
+  }
+  more.busy = false;
+  if (list.length) more.tries = 0;
+  else if (got.wait && more.tries++ < 8) { setTimeout(loadMore, 1500); return; }
+  else { more.done = true; end.textContent = "That is all for now. New stories come with the next refresh."; return; }
+  end.textContent = "";
+  // Still in view after the new ones: go on.
+  setTimeout(() => { if (end.getBoundingClientRect().top < innerHeight + 300) loadMore(); }, 150);
+}
+
+new IntersectionObserver(seen => { if (seen.some(s => s.isIntersecting)) loadMore(); },
+                         {root: $("scroll"), rootMargin: "0px 0px 500px 0px"}).observe($("feed-end"));
 
 async function remakeFeed() {
   if (watching) return;
+  resetMore();
   drawFeed({building: true, pending: 4, stories: []});
   try { await api("feed", {rebuild: true}); } catch (e) { /* the old one comes back with the next look */ }
   watchFeed();
