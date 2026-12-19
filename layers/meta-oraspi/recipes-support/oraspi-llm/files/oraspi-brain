@@ -3,10 +3,17 @@
 
 llama-server only completes text. This service adds what makes it a personal
 assistant: the date and time of each message, a memory of facts about the
-owner, the owner's own files, and guards against invented answers. It learns
-facts from what the owner writes (/data/brain/memory.json). Files that the
-owner sends are cut into pieces and indexed (/data/brain/docs.json). The
-pieces that fit a question are given to the model with it.
+owner, the owner's own files, and a lookup on the internet. It learns facts
+from what the owner writes (/data/brain/memory.json). Files that the owner
+sends are cut into pieces and indexed (/data/brain/docs.json). The pieces
+that fit a question are given to the model with it.
+
+What the owner taught it stays on the board. A question that the memory and
+the files cover is answered by the model on the board. Any other question
+can go to a bigger model on the internet, when the owner set one up with
+"oraspi-llm remote" (/data/brain/remote). That model gets the question and
+the earlier turns that it answered itself, never the memory or the files.
+Without it, or when it fails, the model on the board answers.
 
 It listens on 127.0.0.1:8081 for the owner (reached through SSH) and, when
 "oraspi-llm lan on" opened the board to the network, on port 443 with HTTPS.
@@ -35,6 +42,8 @@ import re
 import secrets
 import ssl
 import threading
+import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # llama-server has two slots, each with its own cache of the text it has read:
@@ -45,6 +54,7 @@ DIR = "/data/brain"
 MEMORY = DIR + "/memory.json"
 DOCS = DIR + "/docs.json"
 KEYFILE = DIR + "/key"
+REMOTE = DIR + "/remote"
 PAGE = "/usr/share/oraspi-llm/index.html"
 CERT, KEY, LAN = "/data/tls/cert.pem", "/data/tls/key.pem", "/data/lan"
 MAX_FACTS = 40
@@ -85,6 +95,8 @@ DAYS = {"Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday", "Thu": "Thursday"
 MONTHS = {"Jan": "January", "Feb": "February", "Mar": "March", "Apr": "April", "May": "May",
           "Jun": "June", "Jul": "July", "Aug": "August", "Sep": "September", "Oct": "October",
           "Nov": "November", "Dec": "December"}
+# A question teaches nothing, with or without a question mark.
+QUESTION = re.compile(r"^\s*(who|what|when|where|why|how|which|can|could|do|does|did|is|are|am|should|would|will)\b", re.I)
 REMEMBER = re.compile(r"^\s*remember( that|:)?\s+(.{3,300})$", re.I | re.S)
 TIME = re.compile(r"\b(today|tonight|tomorrow|yesterday|now|day|date|time|when|week|weekend|month|year"
                         r"|morning|afternoon|evening|night|late|early|plan|schedule|remind|appointment"
@@ -245,6 +257,36 @@ FROM_FILES = ("These lines are from the user's own files. They are about the use
               "Answer the question in one or two sentences with what these lines say.")
 
 
+# --- the model on the internet ---
+
+REMOTE_SYSTEM = ("You are a helpful personal assistant in a text terminal. Answer clearly and briefly: a few "
+                 "sentences, or a short list when it helps. Plain text only, no markdown and no emoji.%s")
+# Answers that came from the internet, by their hash. Only these turns of a
+# conversation are sent there again: an answer from the memory or the files
+# stays here.
+public = collections.OrderedDict()
+
+
+def remote_settings():
+    """URL, MODEL and KEY of an OpenAI-compatible service, or None."""
+    try:
+        with open(REMOTE) as f:
+            conf = dict(line.strip().split("=", 1) for line in f if "=" in line)
+        return conf if conf.get("URL") and conf.get("MODEL") and conf.get("KEY") else None
+    except (OSError, ValueError):
+        return None
+
+
+def digest(text):
+    return hashlib.sha256(text.strip().encode()).hexdigest()
+
+
+def memory_fits(question):
+    """True when a fact of the memory shares half of the question's words."""
+    asked = set(terms(question))
+    return any(len(asked & set(terms(f["text"]))) >= max(1, len(asked) / 2) for f in memory.facts()) if asked else False
+
+
 # --- the memory of facts ---
 
 class Memory:
@@ -314,13 +356,14 @@ def llama(body, timeout=300):
 
 
 def learn(message):
-    """Find facts about the owner in a message and keep the ones that hold."""
+    """Find facts about the owner in a message and keep the ones that hold.
+    Returns how many were kept."""
     said = REMEMBER.match(message)
     if said:
         memory.add('The user asked to remember: "%s"' % said.group(2).strip(), "said")
-        return
-    if len(message) > 300 or "?" in message or not ABOUT_ME.search(message):
-        return
+        return 1
+    if len(message) > 300 or "?" in message or QUESTION.match(message) or not ABOUT_ME.search(message):
+        return 0
     msgs = [{"role": "system", "content": LEARN}]
     for text, facts in SHOTS:
         msgs += [{"role": "user", "content": text},
@@ -335,10 +378,13 @@ def learn(message):
             conn.close()
             facts = json.loads(out["choices"][0]["message"]["content"])["facts"]
         except (OSError, ValueError, KeyError, IndexError, TypeError):
-            return
+            return 0
+    kept = 0
     for fact in facts:
         if isinstance(fact, str) and fact.startswith("The user") and supported(fact, message):
             memory.add(fact, "learned")
+            kept += 1
+    return kept
 
 
 def system_prompt():
@@ -413,6 +459,50 @@ class Handler(BaseHTTPRequestHandler):
             # Closing stops the model when the reader went away.
             conn.close()
 
+    def remote(self, conf, turns):
+        """Answer from the model on the internet. False when it fails before
+        the answer started: the model on the board answers then."""
+        _, last, clock = turns[-1]
+        when = TIME.match(clock) if isinstance(clock, str) else None
+        now = ""
+        if when:
+            day, date, month, year, hour = when.groups()
+            now = " It is %s %s %s %s, %s." % (DAYS[day], date, MONTHS[month], year, hour)
+        msgs = [{"role": "system", "content": REMOTE_SYSTEM % now}]
+        for (r1, t1, _), (r2, t2, _) in zip(turns, turns[1:]):
+            if r1 == "user" and r2 == "assistant" and digest(t2) in public:
+                msgs += [{"role": "user", "content": t1}, {"role": "assistant", "content": t2}]
+        msgs.append({"role": "user", "content": last})
+        body = json.dumps({"model": conf["MODEL"], "messages": msgs, "stream": True, "max_tokens": 400}).encode()
+        req = urllib.request.Request(conf["URL"].rstrip("/") + "/chat/completions", body, {
+            "Content-Type": "application/json", "Authorization": "Bearer " + conf["KEY"],
+            "User-Agent": "oraspi-assistant/1.0"})
+        try:
+            res = urllib.request.urlopen(req, timeout=20)
+        except (OSError, ValueError):
+            return False
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b"data: %s\n\n" % json.dumps({"sources": ["internet: " + conf["MODEL"]]}).encode())
+        answer = ""
+        with res:
+            for raw in res:
+                self.wfile.write(raw)
+                self.wfile.flush()
+                line = raw.decode("utf-8", "replace").strip()
+                if line.startswith("data: {"):
+                    try:
+                        for choice in json.loads(line[6:]).get("choices", []):
+                            answer += (choice.get("delta") or {}).get("content") or ""
+                    except ValueError:
+                        pass
+        public[digest(answer)] = True
+        while len(public) > 500:
+            public.popitem(last=False)
+        return True
+
     def passthrough(self, method):
         conn = http.client.HTTPConnection(*LLAMA, timeout=300)
         data = self.body() if method == "POST" else None
@@ -429,7 +519,15 @@ class Handler(BaseHTTPRequestHandler):
         if not turns or turns[-1][0] != "user":
             raise ValueError("no user message")
         last = turns[-1][1]
+        # The owner's files and memory are answered here. Anything else goes
+        # to the model on the internet, if there is one.
         found = docs.search(last) if owner else []
+        conf = None if found or (owner and memory_fits(last)) else remote_settings()
+        # A message that teaches a fact about the owner stays here too. So
+        # with a model on the internet, learning comes before the answer.
+        learned = learn(last) if conf and owner else None
+        if conf and not learned and self.remote(conf, turns):
+            return
 
         # The day goes into the system prompt, which the model keeps for the
         # whole day. The clock changes, so it comes after the message: the
@@ -457,7 +555,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.stream(conn, res, intro)
         finally:
-            if owner:
+            if owner and learned is None:
                 threading.Thread(target=learn, args=(last,), daemon=True).start()
 
     def do_GET(self):

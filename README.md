@@ -286,6 +286,7 @@ kept, so it can be used in scripts.
 | `oraspi-llm status` | Show the language model, the server, the memory and the space on `/data`. |
 | `oraspi-llm lan on` | Open the assistant and the model API to the local network over HTTPS. `off` closes it. |
 | `oraspi-llm link` | Print the owner link. |
+| `oraspi-llm remote URL MODEL` | Use a bigger model on the internet for questions that your own data does not cover. `off` removes it. |
 | `/etc/init.d/oraspi-llm restart` | Restart the model server and the assistant. `stop` frees their RAM. |
 | `wpa_cli status` | Show the Wi-Fi connection. |
 | `ip addr` | Show the IP addresses. |
@@ -403,7 +404,39 @@ Limits, as measured with LFM2.5-350M:
   says "education".
 - Without a file or a fact to lean on, the model invents details and
   sometimes misses the point of a question. This is the limit of a model of
-  this size, not of the board tools.
+  this size. The next section is the way around it.
+
+### A bigger model for general questions
+
+The model on the board is good with your own data and weak at everything
+else. So the assistant can pass the other questions to a bigger model on the
+internet. Any service with an OpenAI-compatible API works. Several have a
+free tier that needs an account but no payment, for example
+[Groq](https://console.groq.com). Check the limits and the data policy of the
+service you pick.
+
+On the board (`./oraspi ssh`), give the address and the model name. The
+command asks for the API key and does not show it:
+
+```sh
+oraspi-llm remote https://api.groq.com/openai/v1 qwen/qwen3.8-27b
+```
+
+The model names of a service change. Its `/models` address lists the current
+ones. A wrong name is not an error for the chat: the board answers by itself,
+and the answer has no `from: internet` line.
+
+`oraspi-llm remote off` removes it. What goes where:
+
+| Message | Answered by | Leaves the board |
+|---|---|---|
+| A question that your files or your memory cover | the board | nothing |
+| A message that teaches a fact about you | the board | nothing |
+| Any other message | the remote model | the message, and earlier turns that the remote model answered itself |
+
+The memory and the files are never sent. An answer from the remote model is
+marked `from: internet: MODEL`. Without a network, or when the service
+refuses a request, the board answers by itself.
 
 ### Chat in the terminal
 
@@ -579,9 +612,11 @@ small C program that sets the `tryboot` flag. No other package is installed.
   tunnel. Only `oraspi-llm lan on` opens the assistant to the local network:
   HTTPS on port 443 with no login, a redirect on port 80, and multicast DNS on
   UDP port 5353.
-- The memory of the assistant stays on the board, in a directory that only
-  its user can read. On the network it is used and shown only to a browser
-  with the owner key. Guests get an assistant without memory.
+- The memory of the assistant and the learned files stay on the board, in a
+  directory that only its user can read. On the network they are used and
+  shown only to a browser with the owner key. Guests get an assistant without
+  memory. With a remote model set up, other messages go to that service. Its
+  API key is kept in the same directory.
 - `root` has no password on the serial console. Only someone with physical
   access to the board can use it.
 - Only the WPA hash of the Wi-Fi passphrase goes into the image. The passphrase

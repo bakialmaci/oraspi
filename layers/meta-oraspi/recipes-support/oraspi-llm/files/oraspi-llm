@@ -18,6 +18,8 @@
 #   status                          show the model, the server and the memory
 #   lan on|off                      open or close the assistant to the local network
 #   link                            print the owner link for a phone or a browser
+#   remote URL MODEL | off          use a bigger model on the internet for questions
+#                                   that the memory and the files do not cover
 #   install SHA256 [NAME] < MODEL   write a model, check it, restart the server
 #   mount                           mount /data if it exists (at boot)
 
@@ -103,6 +105,9 @@ cmd_status() {
         n=$(grep -c '"id"' $DATA/brain/memory.json 2> /dev/null || true)
         files=$(grep -c '"sha"' $DATA/brain/docs.json 2> /dev/null || true)
         echo "Memory: ${n:-0} facts about the owner, ${files:-0} files"
+        if [ -f $DATA/brain/remote ]; then
+            echo "Remote model: $(sed -n 's/^MODEL=//p' $DATA/brain/remote), for questions the memory and the files do not cover"
+        fi
     else
         echo "Server: stopped"
     fi
@@ -182,11 +187,39 @@ cmd_link() {
     echo "Keep it private. Everyone else on the network gets a plain assistant." >&2
 }
 
+# The settings of an OpenAI-compatible service. The key is asked for here, so
+# it is not kept in the history of the shell.
+cmd_remote() {
+    if [ "${1:-}" = off ] && [ $# -eq 1 ]; then
+        rm -f $DATA/brain/remote
+        echo "Remote model: off. The model on the board answers everything."
+        return
+    fi
+    [ $# -eq 2 ] || die "usage: oraspi-llm remote URL MODEL | off"
+    case "$1" in
+    https://*) ;;
+    *) die "the URL must start with https://" ;;
+    esac
+    [ -d $DATA/brain ] || die "the assistant is not running"
+    printf 'API key (not shown): ' >&2
+    stty -echo 2> /dev/null || true
+    IFS= read -r key || true
+    stty echo 2> /dev/null || true
+    echo >&2
+    [ -n "$key" ] || die "no key given"
+    (umask 077 && printf 'URL=%s\nMODEL=%s\nKEY=%s\n' "$1" "$2" "$key" > $DATA/brain/remote.new)
+    chown llm:llm $DATA/brain/remote.new
+    mv $DATA/brain/remote.new $DATA/brain/remote
+    sync
+    echo "Remote model: $2. The memory and the files are never sent to it."
+}
+
 cmd=${1:-}
 [ $# -eq 0 ] || shift
 case "$cmd" in
 status) cmd_status ;;
 link) cmd_link ;;
+remote) cmd_remote "$@" ;;
 lan)
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
@@ -199,7 +232,7 @@ install)
     cmd_install "$@"
     ;;
 *)
-    echo "Usage: oraspi-llm status|lan on|off|link|install SHA256 [NAME]|mount" >&2
+    echo "Usage: oraspi-llm status|lan on|off|link|remote URL MODEL|install SHA256 [NAME]|mount" >&2
     exit 2
     ;;
 esac
