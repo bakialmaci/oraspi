@@ -259,6 +259,7 @@ error: The update was not kept. The board runs the previous system.
 | `./oraspi shell` | Open a shell in the build environment, with `bitbake` and `devtool`. |
 | `./oraspi clean` | Remove the build output. Downloads and the cache are kept. |
 | `./oraspi help` | Show the list of commands. |
+| `./oraspi ai` | Chat with the language model on the board, in the terminal. |
 | `scripts/flash.sh` | List the removable disks (Linux). |
 | `scripts/flash.sh /dev/sdX` | Write `out/oraspi-raspberrypi3-64.wic.xz` to the card. |
 | `scripts/flash.sh /dev/sdX FILE` | Write another image (`.wic.xz` or `.wic`). |
@@ -361,6 +362,36 @@ curl -s http://localhost:8080/v1/chat/completions -d '{
 The answer has `tool_calls` with `light` and
 `{"room":"kitchen","state":"off"}`. Plain questions work the same way without
 `tools`. Programs on the board use `http://127.0.0.1:8080` directly.
+
+### Chat in the terminal
+
+```sh
+./oraspi ai
+```
+
+```
+oraspi ai  local language model on the board
+  Board: 192.168.1.23, CPU 48 C
+  Model: LFM2.5-350M-QAD-Q4_0.gguf, 209 MiB
+  Server: ready on 127.0.0.1:8080, 293 MiB RAM
+  Data: 28.9G free of 29.1G
+  /help lists the commands. The first answer takes a few seconds longer.
+
+you> Give me one tip for a good morning.
+ai> Drink a glass of water right after you wake up.
+  12 tokens, 6.9 tokens/s, 2.4 s
+```
+
+The answer appears while the model writes it. `/new` starts a new
+conversation, `/status` shows the board, Ctrl+C stops an answer and `/exit`
+or Ctrl+D leaves. The command opens the SSH tunnel itself and closes it at the
+end. It needs `python3` and `ssh` on your computer, not Docker.
+
+The command finds the board by itself. It looks on the local network for
+hosts that answer on the SSH port like the board does, and asks them with your
+SSH key. The address that worked is kept in `.oraspi-board` for the next time.
+To choose a board yourself, use `./oraspi ai 192.168.1.23` or set
+`ORASPI_BOARD`.
 
 ### Get fast and correct answers
 
@@ -502,6 +533,7 @@ layers/meta-oraspi/       this project's Yocto layer
 scripts/flash.sh          write the image to an SD card (Linux, host)
 scripts/ota.sh            update a running board over SSH (host)
 scripts/model.sh          send a language model to a running board (host)
+scripts/chat.py           terminal chat with the model ("./oraspi ai", host)
 .env.example              settings template
 ```
 

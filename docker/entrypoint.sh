@@ -32,6 +32,9 @@ Commands (run in the build container):
   clean       Remove the build output, keep downloads and the sstate cache
   help        Show this help
 
+On your computer, without the container:
+  ai          Chat with the language model on a running board
+
 Flash out/oraspi-raspberrypi3-64.wic.xz with scripts/flash.sh (Linux)
 or Raspberry Pi Imager (macOS, Windows). Update a running board with
 scripts/ota.sh BOARD-ADDRESS.
