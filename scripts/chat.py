@@ -7,6 +7,9 @@
     ./oraspi ai docs         list the files it has learned
     ./oraspi ai unlearn NAME forget a file
     ./oraspi ssh [BOARD]     log in to the board as root
+    ./oraspi key             show the public SSH key of this computer
+    ./oraspi key add 'KEY'   let the computer with that key log in to the board
+    ./oraspi key list        the keys that the board lets in
 
 BOARD is an address, for example 192.168.1.50. Without BOARD the script uses
 ORASPI_BOARD, then the address that worked last time (kept in .oraspi-board),
@@ -57,6 +60,10 @@ HELP = """  /new        start a new conversation
   Ctrl+C      stop the answer that is being written
   Write "remember that ..." to keep a note as you wrote it."""
 
+# A board that is new to this computer is trusted the first time, without a
+# question. A board whose key changed later is still refused.
+TRUST = ["-o", "StrictHostKeyChecking=accept-new"]
+
 COLOR = sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb"
 
 
@@ -75,7 +82,7 @@ def die(text):
 
 def ssh_base(board):
     opts = shlex.split(os.environ.get("ORASPI_SSH_OPTS", ""))
-    return ["ssh", *opts, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+    return ["ssh", *opts, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", *TRUST,
             "-o", "ServerAliveInterval=15", f"root@{board}"]
 
 
@@ -87,6 +94,34 @@ def ssh_banner(host):
             return s.recv(64).decode("ascii", "replace")
     except OSError:
         return ""
+
+
+def my_key():
+    """The public SSH key of this computer, or "" when it has none."""
+    for name in ("id_ed25519", "id_ecdsa", "id_rsa"):
+        try:
+            with open(os.path.join(os.path.expanduser("~"), ".ssh", name + ".pub")) as f:
+                return " ".join(f.read().split())
+        except OSError:
+            pass
+    return ""
+
+
+def let_in(board):
+    """Stop with what to do when the board does not let this computer in."""
+    run = subprocess.run(ssh_base(board) + ["true"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if run.returncode == 0:
+        return
+    if "Permission denied" not in run.stderr:
+        die(run.stderr.strip() or f"cannot log in to {board}")
+    key = my_key()
+    if not key:
+        die(f"the board at {board} is found, but this computer has no SSH key. Make one with:\n"
+            "  ssh-keygen -t ed25519\nand run this command again.")
+    die(f"the board at {board} is found, but it does not know this computer yet.\n"
+        "On the computer that built the image (it can log in), run this once:\n\n"
+        f"  ./oraspi key add '{key}'\n\n"
+        "Then run this command here again. The line is this computer's public key: it is safe to copy.")
 
 
 def is_board(host):
@@ -402,7 +437,8 @@ def remember(board):
 
 def main():
     usage = ("usage: oraspi ai [BOARD] | oraspi ai learn PATH... | oraspi ai docs | oraspi ai unlearn NAME\n"
-             "       oraspi ai lan on|off | oraspi ssh [BOARD] | oraspi find")
+             "       oraspi ai lan on|off | oraspi ssh [BOARD] | oraspi find\n"
+             "       oraspi key | oraspi key add 'PUBLIC KEY' | oraspi key list")
     mode, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("", [])
     lan = files = None
     if mode == "ai" and args[:1] == ["lan"]:
@@ -413,6 +449,22 @@ def main():
         if (args[0] == "docs") != (len(args) == 1) or (args[0] == "unlearn" and len(args) != 2):
             die(usage)
         files, args = args, []
+    if mode == "key":
+        # Let one more computer log in, or show the key of this one.
+        if not args:
+            key = my_key()
+            if not key:
+                die("this computer has no SSH key. Make one with: ssh-keygen -t ed25519")
+            print("This computer's public key. On a computer that can log in to the board, run:\n")
+            print(f"  ./oraspi key add '{key}'")
+            return
+        if args[0] not in ("add", "list") or (args[0] == "add") != (len(args) == 2):
+            die(usage)
+        board = os.environ.get("ORASPI_BOARD") or find_board()
+        let_in(board)
+        run = subprocess.run(ssh_base(board) + ["oraspi-llm key " + args[0]],
+                             input=args[1] + "\n" if args[0] == "add" else "", text=True)
+        sys.exit(run.returncode)
     if mode not in ("ai", "ssh", "find") or len(args) > 1 or (args and args[0].startswith("-")):
         die(usage)
     board = (args[0] if args else os.environ.get("ORASPI_BOARD")) or find_board()
@@ -427,8 +479,9 @@ def main():
         if not ssh_banner(board):
             die(f"{board} does not answer on the SSH port")
         remember(board)
+        let_in(board)
         opts = shlex.split(os.environ.get("ORASPI_SSH_OPTS", ""))
-        os.execvp("ssh", ["ssh", *opts, f"root@{board}"])
+        os.execvp("ssh", ["ssh", *opts, *TRUST, f"root@{board}"])
     if lan:
         run = subprocess.run(ssh_base(board) + [f"oraspi-llm {lan}"], stdin=subprocess.DEVNULL)
         sys.exit(run.returncode)

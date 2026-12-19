@@ -47,6 +47,8 @@ stop() {
 case "$1" in
 start)
     /usr/sbin/oraspi-llm mount
+    # SSH keys of more computers, kept on the data partition.
+    /usr/sbin/oraspi-llm key apply 2> /dev/null || true
     [ -f $MODEL ] || exit 0
     # The model is read into RAM once (no swap, so it stays there). Two slots
     # of 4096 tokens: one for the chat, one for the assistant's own work. The

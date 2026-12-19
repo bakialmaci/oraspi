@@ -1,12 +1,14 @@
 @echo off
 rem oraspi command line for Windows. Every command runs in the build container,
-rem except "ai" and "ssh". Run "oraspi help" for the list of commands.
+rem except "ai", "ssh", "find" and "key". Run "oraspi help" for the list of commands.
 setlocal
 cd /d "%~dp0"
 
-rem "ai" and "ssh" talk to a running board: no build container.
+rem These talk to a running board: no build container.
 if /i "%~1"=="ai" goto board
 if /i "%~1"=="ssh" goto board
+if /i "%~1"=="find" goto board
+if /i "%~1"=="key" goto board
 goto build
 :board
 python scripts\chat.py %*

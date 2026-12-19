@@ -188,8 +188,18 @@ The first time, the command looks for the board: first by its name
 (cable, Wi-Fi). It knows the board by its chat page or, with your SSH key, by
 asking it. It keeps the address that worked in `.oraspi-board`. When the
 address changes later, it looks again. The computer must be on the same
-network as the board, and its SSH key must be the one in `.env` at build
-time: the board lets no other key in. `./oraspi find` prints the address, for `ssh root@ADDRESS`,
+network as the board.
+
+The board lets in the SSH key from `.env` at build time. To use a second
+computer, run `./oraspi ssh` on it: it finds the board and prints one line
+with its own public key. Run that line once on the first computer:
+
+```sh
+./oraspi key add 'ssh-ed25519 AAAA... name'
+```
+
+From then on the second computer logs in too. The key is kept on the data
+partition, so updates do not lose it. `./oraspi key list` shows the keys. `./oraspi find` prints the address, for `ssh root@ADDRESS`,
 `scp` or a browser. The examples below show `192.168.1.23`: yours is
 different.
 
@@ -273,6 +283,7 @@ error: The update was not kept. The board runs the previous system.
 | `./oraspi ai learn PATH` | Give the assistant a text file, a PDF or a folder. Run again to bring it up to date. |
 | `./oraspi ai docs` | List the learned files. `./oraspi ai unlearn NAME` removes one. |
 | `./oraspi ssh` | Log in to the board as `root`. It finds the board like `ai` does. |
+| `./oraspi key` | Show the public SSH key of this computer. `./oraspi key add 'KEY'` lets the computer with that key log in. `./oraspi key list` shows who can. |
 | `scripts/flash.sh` | List the removable disks (Linux). |
 | `scripts/flash.sh /dev/sdX` | Write `out/oraspi-raspberrypi3-64.wic.xz` to the card. |
 | `scripts/flash.sh /dev/sdX FILE` | Write another image (`.wic.xz` or `.wic`). |

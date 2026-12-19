@@ -21,6 +21,8 @@
 #                                   more services beside the first one. A service
 #                                   that has no requests left rests, and the next
 #                                   one is asked. "main" is the first service.
+#   key add | list                  let one more computer log in: its public SSH
+#                                   key on standard input. Kept over updates.
 #   remote URL MODEL [TOOL [ROUTER]] | off
 #                                   use a bigger model on the internet for messages
 #                                   that are not about the owner. TOOL is a tool
@@ -317,6 +319,45 @@ cmd_provider() {
     esac
 }
 
+# SSH keys of more computers. The image holds one key, from the build. More
+# keys are kept on the data partition, so an update does not lose them, and
+# are put beside the first one at every start.
+KEYS=$DATA/ssh/authorized_keys
+LOGIN=$(awk -F: '$1 == "root" { print $6 }' /etc/passwd)/.ssh/authorized_keys
+
+keys_apply() {
+    [ -f $KEYS ] || return 0
+    cat $LOGIN $KEYS 2> /dev/null | awk 'NF && !seen[$1 " " $2]++' > $LOGIN.new
+    chmod 600 $LOGIN.new
+    mv $LOGIN.new $LOGIN
+}
+
+cmd_key() {
+    mounted || die "the data partition is not there yet. Send a model first: scripts/model.sh"
+    case "${1:-}" in
+    add)
+        IFS= read -r line || true
+        case "$line" in
+        "ssh-ed25519 AAAA"* | "ssh-rsa AAAA"* | "ecdsa-sha2-"*" AAAA"* | "sk-ssh-ed25519@openssh.com AAAA"*) ;;
+        *) die "that is not a public SSH key (a line that starts with ssh-ed25519 or ssh-rsa)" ;;
+        esac
+        mkdir -p $DATA/ssh
+        chmod 700 $DATA/ssh
+        printf '%s\n' "$line" >> $KEYS
+        chmod 600 $KEYS
+        keys_apply
+        sync
+        echo "The key is kept. That computer can log in now."
+        ;;
+    list)
+        # The kind and the name of each key, not the key itself.
+        awk 'NF { print NR ". " $1 " " ($3 ? $3 : "(no name)") }' $LOGIN
+        ;;
+    apply) keys_apply ;;
+    *) die "usage: oraspi-llm key add (the key on standard input) | list" ;;
+    esac
+}
+
 cmd_share() {
     [ -d $DATA/brain ] || die "the assistant is not running"
     case "${1:-}" in
@@ -339,6 +380,7 @@ case "$cmd" in
 status) cmd_status ;;
 remote) cmd_remote "$@" ;;
 provider) cmd_provider "$@" ;;
+key) cmd_key "$@" ;;
 share) cmd_share "$@" ;;
 lan)
     trap cleanup EXIT

@@ -40,6 +40,7 @@ On your computer, without the container:
   ota         Send the last build to the board (--status, --rollback)
   model FILE  Send a language model to the board
   find        Print the address of the board
+  key         Show this computer's SSH key; "key add 'KEY'" lets another computer log in
 
 These find the board on the local network by themselves.
 
