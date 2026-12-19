@@ -44,8 +44,9 @@ You can also copy [.env.example](.env.example) to `.env` and fill it in.
 
 `./oraspi build` fetches the pinned layers and builds the image. The first build
 takes one to a few hours, depending on the machine. Later builds take minutes,
-because downloads and the shared state cache are kept in the Docker volume
-`oraspi-work`.
+because downloads, the shared state cache and the kernel's compiler cache
+(ccache) are kept in the Docker volume `oraspi-work`. Git sources are fetched
+at the pinned commit only, not with their whole history.
 
 The result is `out/oraspi-raspberrypi3-64.wic.xz` (and a `.wic.bmap` file).
 The image contains your Wi-Fi key hash and SSH key. Do not share it.
