@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: oraspi <oraspi@localhost>
+Subject: [PATCH] wifi: brcmfmac: do not log refused action frames as errors
+
+The firmware announces radio measurement (802.11k) in the association
+request. When the access point asks for a report, wpa_supplicant sends a
+Radio Measurement Report action frame. The driver can only send P2P and GAS
+action frames: it refuses the frame and reports it as not acknowledged,
+which wpa_supplicant handles. This is expected, but it was logged as an
+error ("Unknown Frame: category 0x5, action 0x1") on every connection.
+Log it at debug level.
+
+Upstream-Status: Pending
+---
+ drivers/net/wireless/broadcom/brcm80211/brcmfmac/p2p.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/p2p.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/p2p.c
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/p2p.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/p2p.c
+@@ -1788,8 +1788,8 @@
+ 		/* do not configure anything. it will be */
+ 		/* sent with a default configuration     */
+ 	} else {
+-		bphy_err(drvr, "Unknown Frame: category 0x%x, action 0x%x\n",
+-			 category, action);
++		brcmf_dbg(INFO, "Unknown Frame: category 0x%x, action 0x%x\n",
++			  category, action);
+ 		return false;
+ 	}
+ 

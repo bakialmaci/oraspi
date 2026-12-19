@@ -8,6 +8,10 @@ SRC_URI += "file://no-module-compress.cfg"
 # kernel does not warn about it at boot.
 SRC_URI += "file://0001-ARM-dts-bcm2708-rpi-SD-slot-has-no-write-protect-switch.patch"
 
+# The Wi-Fi driver cannot send 802.11k reports and refuses them. That is
+# expected, so it is logged at debug level, not as an error at each connection.
+SRC_URI += "file://0002-wifi-brcmfmac-do-not-log-refused-action-frames-as-errors.patch"
+
 # ccache: a rebuild after a small change (a patch, the device tree) reuses the
 # compiled files that did not change. The output is the same. The cache stays
 # in the build volume (tmp/ccache).
