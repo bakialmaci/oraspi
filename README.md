@@ -535,6 +535,21 @@ The files are never sent. The sorting also fills the memory, on the board:
   and plans. It is made again when facts change, shown on top of the panel,
   and given to the model for every message about you, so an answer tells who
   and what belongs together and does not list loose facts.
+- **For you today.** The first screen is a briefing made for you. Every
+  three hours a remote model picks what you follow from the profile and from
+  what you ask about, `oraspi-osint` searches each topic, and the model
+  writes up to eight short stories with a link to the source. A topic the
+  model wrote little about is filled with the headlines of the day, so the
+  screen also has news when no model answers. Under it are three requests
+  thought up for you and your day. **Refresh** makes it again: all topics
+  are searched at the same time, the headlines show as soon as a search
+  comes back, and the written stories take their place one topic after the
+  other. The choice of topics is made twice a day, so a refresh does not
+  wait for it. It needs `oraspi-llm share on`.
+- **Saved.** The star on a story keeps it; the kept stories are in the
+  **Saved** tab of the panel. Keeping a story also writes one fact for its
+  topic into the memory ("The user is interested in ..."), so the profile
+  and the next briefing follow what you keep.
 - **Where it is from.** An answer that used your memory says so: "From your
   memory, N facts" and "written by MODEL". The facts come from the board;
   the model only puts them into words.

@@ -40,6 +40,10 @@ model on the board when that one found nothing or did not answer.
   GET  /memory      the facts
   POST /memory      {"add": TEXT, "group": GROUP}, {"forget": ID} or
                     {"edit": ID, "text": TEXT, "group": GROUP}
+  GET  /feed        news and ideas for the owner, for the first screen
+  POST /feed        start making them again; GET /feed shows them as they come
+  GET  /saved       the stories the owner kept
+  POST /saved       {"save": STORY} or {"remove": URL}
   GET  /profile     the picture of the owner that is made from the facts
   POST /profile     make it again now
   GET  /stats       the state of the board: processor, memory, heat, disk, Wi-Fi
@@ -91,6 +95,10 @@ CERT, KEY, LAN = "/data/tls/cert.pem", "/data/tls/key.pem", "/data/lan"
 MAX_FACTS = 300
 SHARE = DIR + "/share"
 PROFILE = DIR + "/profile.json"
+FEED = DIR + "/feed.json"
+FEED_EVERY = 3 * 3600
+SAVED = DIR + "/saved.json"
+MAX_SAVED = 300
 # The parts of life that facts and messages are sorted into. "me" is who the
 # owner is: name, age, where they live. It is part of every conversation.
 GROUPS = ("me", "family", "work", "health", "sport", "food", "home", "life", "fun", "music", "art",
@@ -931,6 +939,278 @@ def build_profile(conf, force=False):
     return True
 
 
+FEED_TOPICS = (
+    "You choose what one person wants to follow, for the first screen of their personal assistant. Below is "
+    "what the assistant knows about them. Answer with JSON only, in this form:\n"
+    '{"topics": [{"name": "...", "search": "..."}], "ideas": [{"ask": "...", "why": "..."}]}\n'
+    "topics: 5 things this person would want news about, spread over their whole life and not one side of "
+    "it: the sport, league or team they follow, the city they live in, what they like to do in free time, "
+    "places they like or want to visit, and at most 2 from the field they work in now. Never a company they "
+    "worked for before. Each one concrete, like a league, a city or a technology, never a word like news, "
+    "self or general. name is a short title. search is the words to type into a news search to get the "
+    "newest on it.\n"
+    "ideas: 3 requests this person could give the assistant today, written as the person would say them, "
+    "that fit their life, their household, the season and the day: something to do, cook, watch, learn or "
+    "plan. Each different in kind. why is three or four words that say why it fits them. Nothing about "
+    "health problems.")
+FEED_WRITE = (
+    "You write a part of the morning briefing of one person. Below is what a web search found today on one "
+    "topic the person follows, every item with a number. An item is one headline, or the text of a news page "
+    "that holds several stories. Write 1 or 2 stories from them: real news or new developments, the newest "
+    "and the most useful, not two about the same event. Write in English, also when the item is in another "
+    "language. Answer with JSON only, in this form:\n"
+    '{"stories": [{"n": 0, "title": "...", "summary": "..."}]}\n'
+    "n is the number of the item the story is taken from. title is a clear headline of at most 80 letters. "
+    "summary is one or two sentences with the facts themselves, such as who, what, when and the numbers, "
+    "taken only from the text of that item. When the item gives no more than a headline, summary is empty. "
+    "Leave out menus, shops, tables without news and anything that is not new. Add nothing that the text "
+    "does not say.")
+PLAN_EVERY = 12 * 3600
+feed_lock = threading.Lock()
+feed_busy = threading.Lock()
+feed_live = {"building": False, "pending": 0, "stories": []}
+feed_at = [0.0]
+
+
+def feed():
+    """The kept briefing: {"at", "stories", "ideas"}."""
+    try:
+        with open(FEED) as f:
+            got = json.load(f)
+        return got if isinstance(got.get("stories"), list) else {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+saved_lock = threading.Lock()
+
+
+def saved():
+    """The stories the owner kept, the newest first."""
+    try:
+        with open(SAVED) as f:
+            got = json.load(f)
+        return got if isinstance(got, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def keep_saved(stories):
+    with open(SAVED + ".new", "w") as f:
+        json.dump(stories[:MAX_SAVED], f)
+    os.replace(SAVED + ".new", SAVED)
+
+
+def save_story(story):
+    """Keep a story, and remember what it says about the owner: a story
+    that is kept shows what they care about. One fact for each topic, with
+    the last story that was kept in it."""
+    kept = {k: " ".join(str(story.get(k) or "").split())[:n]
+            for k, n in (("topic", 40), ("title", 160), ("summary", 400), ("url", 600), ("host", 60))}
+    if not kept["title"] or not kept["url"].startswith(("http://", "https://")):
+        return False
+    kept["at"] = int(time.time())
+    with saved_lock:
+        keep_saved([kept] + [s for s in saved() if s.get("url") != kept["url"]])
+    topic = kept["topic"] or "the news"
+    memory.add('The user is interested in %s and keeps stories about it, the last one: "%s".'
+               % (topic, kept["title"][:110]), "learned", "saved " + topic)
+    study_wake.set()
+    return True
+
+
+def drop_story(url):
+    with saved_lock:
+        old = saved()
+        new = [s for s in old if s.get("url") != url]
+        if len(new) != len(old):
+            keep_saved(new)
+    return len(new) != len(old)
+
+
+def ask_json(conf, task, text, most=1500, quick=False):
+    """One JSON answer from a model on the internet. The strong models first,
+    or the quick ones for a small task that the owner waits for. None when
+    no model gives one."""
+    body = {"temperature": 0.3, "max_tokens": most,
+            "messages": [{"role": "system", "content": task}, {"role": "user", "content": text}]}
+    for target in models(conf, *(("ROUTER", "MODEL") if quick else ("MODEL", "ROUTER"))):
+        try:
+            with remote_call(conf, body, 40, [target]) as res:
+                got = json.load(res)["choices"][0]["message"].get("content") or ""
+            got = json.loads(got[got.index("{"):got.rindex("}") + 1])
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+            continue
+        if isinstance(got, dict):
+            return got
+    return None
+
+
+def mixed(stories):
+    """In turns over the topics, so that one topic does not fill the screen."""
+    turn, order = {}, []
+    for s in stories:
+        turn[s["topic"]] = turn.get(s["topic"], 0) + 1
+        order.append((turn[s["topic"]], len(order), s))
+    return [s for _, _, s in sorted(order, key=lambda m: m[:2])]
+
+
+def feed_now():
+    """The briefing as it is this moment: the kept one, or while a new one
+    is made, what is ready of it and how many topics are still open."""
+    kept = feed() or {"at": 0, "stories": [], "ideas": []}
+    with feed_lock:
+        if feed_live["building"]:
+            kept = dict(kept, building=True, pending=feed_live["pending"])
+            if feed_live["stories"]:
+                kept["stories"] = mixed(feed_live["stories"])[:10]
+    return kept
+
+
+def feed_plan(conf, old, now):
+    """The topics to follow and the ideas for today. A model picks them from
+    the profile, twice a day: the choice changes slowly, and a new briefing
+    should not wait for it."""
+    if old.get("plan") and now - old.get("planned", 0) < PLAN_EVERY:
+        return old["plan"], old.get("ideas", []), old["planned"]
+    kept = profile()
+    about = kept["text"] if kept else "\n".join(f["text"] for f in memory.facts()[-80:])
+    if not about.strip():
+        return [], [], 0
+    # What the owner asks about most is the best sign of what they follow.
+    asked = [f["text"][len("The user often asks about "):].rstrip(".") for f in memory.facts()
+             if f["text"].startswith("The user often asks about ")][-12:]
+    if asked:
+        about += "\n\nSubjects the user asked the assistant about, the newest last: " + ", ".join(asked) + "."
+    stars = ["%s: %s" % (s.get("topic", ""), s.get("title", "")) for s in saved()[:12]]
+    if stars:
+        about += ("\n\nStories the user chose to keep, the newest first. They show best what the user wants "
+                  "more of:\n" + "\n".join(stars))
+    plan = ask_json(conf, FEED_TOPICS, "Today is %s.\n\n%s" % (time.strftime("%A %d %B %Y"), about), 700)
+    try:
+        topics = [[" ".join(str(t["name"]).split())[:40], " ".join(str(t["search"]).split())[:80]]
+                  for t in plan["topics"] if t.get("name") and t.get("search")][:5]
+        ideas = [{"ask": " ".join(str(i["ask"]).split())[:160], "why": " ".join(str(i.get("why", "")).split())[:40]}
+                 for i in plan.get("ideas", []) if i.get("ask")][:3]
+    except (KeyError, TypeError, AttributeError):
+        # No model for the choice now: the old one is better than none.
+        return old.get("plan", []), old.get("ideas", []), old.get("planned", 0)
+    return topics, ideas, int(now)
+
+
+def feed_topic(conf, name, words, before):
+    """One topic of the briefing. The headlines of today show at once, as
+    they are; then a quick model writes the stories and they take the place
+    of the headlines."""
+    def story(r, title, summary):
+        paper = r.get("title", "").rpartition(" - ")[2][:40] if r["source"] == "news" else ""
+        return {"topic": name, "title": title[:120], "summary": summary[:400], "url": r["url"],
+                "host": paper or host(r["url"]), "new": bool(before) and r["url"] not in before,
+                "source": r["source"]}
+
+    def show(stories):
+        with feed_lock:
+            feed_live["stories"] = [s for s in feed_live["stories"] if s["topic"] != name] + stories
+
+    # Headlines of today first, then pages that were read, then the rest.
+    order = {"news": 0, "page": 1, "web": 2}
+    items, seen = [], set()
+    for r in sorted(look_up(words), key=lambda r: order.get(r.get("source"), 9)):
+        if r.get("url") and r["url"] not in seen and r.get("source") in order and len(seen) < 7:
+            seen.add(r["url"])
+            items.append(r)
+    plain = [story(r, r["title"].rpartition(" - ")[0], "") for r in items
+             if r["source"] == "news" and " - " in r.get("title", "")]
+    show(plain[:2])
+    if not items:
+        return
+    lines = ["%d. %s (%s)\n%s" % (n, r.get("title", ""), host(r["url"]),
+                                  (r.get("text") or "")[:1200 if r["source"] == "page" else 300])
+             for n, r in enumerate(items)]
+    wrote = ask_json(conf, FEED_WRITE, "Today is %s. The topic: %s.\n\n%s"
+                     % (time.strftime("%A %d %B %Y"), name, "\n".join(lines)), 700, quick=True)
+    stories, used = [], {}
+    try:
+        for s in (wrote or {}).get("stories", []):
+            n = int(s["n"])
+            # A page of news can give two stories, a headline one.
+            if not 0 <= n < len(items) or not str(s.get("title", "")).strip() \
+                    or used.get(n, 0) >= (2 if items[n]["source"] == "page" else 1):
+                continue
+            used[n] = used.get(n, 0) + 1
+            stories.append(story(items[n], " ".join(str(s["title"]).split()),
+                                 " ".join(str(s.get("summary") or "").split())))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass
+    # The topic shows something also when the model wrote little or nothing.
+    taken = {s["url"] for s in stories}
+    show((stories + [s for s in plain if s["url"] not in taken])[:2])
+
+
+def build_feed(conf, force=False):
+    """News and ideas for the first screen, made for the owner: a model picks
+    what they follow from the profile, oraspi-osint searches each topic, and
+    a model writes the stories from what was found. All topics at the same
+    time, and each one shows as soon as it is ready. Every three hours, and
+    only when a model may see the memory ("oraspi-llm share on")."""
+    old = feed()
+    now = time.time()
+    # The clock is wrong for some seconds after the start.
+    if now < 1700000000 or not conf or not os.path.exists(SHARE):
+        return False
+    if not force and (now - old.get("at", 0) < FEED_EVERY or now - feed_at[0] < 600):
+        return False
+    if not feed_busy.acquire(blocking=False):
+        return False
+    try:
+        feed_at[0] = now
+        with feed_lock:
+            feed_live.update(building=True, pending=len(old.get("plan", [])) or 5, stories=[])
+        topics, ideas, planned = feed_plan(conf, old, now)
+        if not topics:
+            return False
+        with feed_lock:
+            feed_live["pending"] = len(topics)
+        before = {s.get("url") for s in old.get("stories", [])}
+
+        def work(name, words):
+            try:
+                feed_topic(conf, name, words, before)
+            finally:
+                with feed_lock:
+                    feed_live["pending"] -= 1
+
+        workers = [threading.Thread(target=work, args=tuple(t)) for t in topics]
+        for t in workers:
+            t.start()
+        for t in workers:
+            t.join()
+        with feed_lock:
+            stories = mixed(feed_live["stories"])[:10]
+        if not stories:
+            return False
+        with open(FEED + ".new", "w") as f:
+            json.dump({"at": int(now), "stories": stories, "ideas": ideas, "topics": [t[0] for t in topics],
+                       "plan": topics, "planned": planned}, f)
+        os.replace(FEED + ".new", FEED)
+        return True
+    finally:
+        with feed_lock:
+            feed_live.update(building=False, pending=0, stories=[])
+        feed_busy.release()
+
+
+def herald():
+    """Keep the briefing fresh, also when nobody asks."""
+    time.sleep(45)
+    while True:
+        try:
+            build_feed(remote_settings())
+        except Exception:  # the next round tries again
+            pass
+        time.sleep(600)
+
+
 def student():
     """Read the files for facts about the owner, piece by piece, with the
     model on the board, behind the chat. It goes on after a restart."""
@@ -1249,6 +1529,10 @@ class Handler(BaseHTTPRequestHandler):
                                            for f in memory.facts()], "groups": memory.groups()})
             elif self.path == "/docs":
                 self.reply(200, {"docs": docs.listing()})
+            elif self.path == "/saved":
+                self.reply(200, {"saved": saved()})
+            elif self.path == "/feed":
+                self.reply(200, feed_now())
             elif self.path == "/profile":
                 self.reply(200, profile() or {"text": "", "facts": 0, "at": 0})
             elif self.path == "/stats":
@@ -1283,6 +1567,18 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(200, {"forgotten": memory.forget(req["forget"])})
                 else:
                     self.reply(400, {"error": "add, edit or forget"})
+            elif self.path == "/saved":
+                req = json.loads(self.body(20000))
+                if isinstance(req.get("save"), dict):
+                    self.reply(200, {"kept": save_story(req["save"]), "saved": saved()})
+                elif isinstance(req.get("remove"), str):
+                    self.reply(200, {"removed": drop_story(req["remove"]), "saved": saved()})
+                else:
+                    self.reply(400, {"error": "save or remove"})
+            elif self.path == "/feed":
+                # It is made behind this answer: GET /feed shows it as it grows.
+                threading.Thread(target=build_feed, args=(remote_settings(), True), daemon=True).start()
+                self.reply(200, {"started": True})
             elif self.path == "/profile":
                 # Make the profile again, now.
                 self.reply(200, {"built": build_profile(remote_settings(), True), "profile": profile()})
@@ -1336,6 +1632,7 @@ def main():
         return read_pdf()
     local = Server(("127.0.0.1", 8081), Handler)
     threading.Thread(target=student, daemon=True).start()
+    threading.Thread(target=herald, daemon=True).start()
     study_wake.set()
     if not (os.path.exists(LAN) and os.path.exists(CERT)):
         local.serve_forever()

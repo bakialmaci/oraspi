@@ -71,7 +71,63 @@
   .figures div { min-width: 0; }
   .figures b { display: block; font: 400 30px/1 var(--serif); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
   .figures span { color: var(--soft); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; }
-  .ideas { margin: 34px 0 0; border-top: 1px solid var(--line); }
+  /* The briefing: what is new in the things the owner follows. */
+  .part { display: flex; align-items: baseline; gap: 12px; margin: 40px 0 0; padding: 0 0 10px; }
+  .part h2 { font: italic 400 22px/1.2 var(--serif); letter-spacing: -.015em; margin: 0; white-space: nowrap; }
+  .part small { color: var(--soft); font-size: 12.5px; margin-right: auto; min-width: 0; overflow: hidden;
+                text-overflow: ellipsis; white-space: nowrap; }
+  .part button { background: transparent; border: 0; color: var(--soft); font-size: 12.5px; padding: 4px 0;
+                 display: flex; align-items: center; gap: 5px; flex: none; }
+  .part button:hover { color: var(--text); }
+  .part button svg { width: 13px; height: 13px; }
+  .part button.busy svg { animation: turn 1s linear infinite; }
+  @keyframes turn { to { transform: rotate(360deg); } }
+  .stories { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px;
+             border-top: 1px solid var(--line); }
+  .story { padding: 18px 0 16px; border-bottom: 1px solid var(--line); min-width: 0; display: flex;
+           flex-direction: column; animation: rise .5s both; }
+  .story:nth-child(2) { animation-delay: .06s; } .story:nth-child(3) { animation-delay: .12s; }
+  .story:nth-child(4) { animation-delay: .18s; } .story:nth-child(5) { animation-delay: .24s; }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+  .story.lead { grid-column: 1 / -1; }
+  .story .topic { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--accent);
+                  display: flex; align-items: center; gap: 8px; }
+  .story .topic i { font-style: normal; letter-spacing: .08em; font-size: 10px; color: var(--good);
+                    border: 1px solid color-mix(in srgb, var(--good) 45%, transparent); border-radius: 99px;
+                    padding: 0 6px; }
+  .story a.title { font: 400 19px/1.28 var(--serif); letter-spacing: -.012em; color: var(--text);
+                   text-decoration: none; margin: 8px 0 0; overflow-wrap: anywhere; text-wrap: balance; }
+  .story.lead a.title { font-size: clamp(23px, 5.4vw, 30px); line-height: 1.16; letter-spacing: -.02em; }
+  .story a.title:hover { color: var(--accent); }
+  .story p { color: var(--soft); font-size: 14.5px; line-height: 1.55; margin: 8px 0 0; overflow-wrap: anywhere; }
+  .story.lead p { font-size: 15.5px; max-width: 62ch; }
+  .story .foot { display: flex; align-items: center; gap: 16px; margin-top: auto; padding-top: 12px;
+                 font-size: 12.5px; color: var(--soft); min-width: 0; }
+  .story .foot span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .story .foot button { background: transparent; border: 0; padding: 0; color: var(--text); font-size: 12.5px;
+                        display: flex; align-items: center; gap: 4px; flex: none; margin-left: auto; }
+  .story .foot button:hover { color: var(--accent); }
+  .story .foot svg { width: 13px; height: 13px; }
+  .story.still { animation: none; }
+  .story.ghost { gap: 10px; animation: none; }
+  .story.ghost i { display: block; height: 11px; border-radius: 6px; background: linear-gradient(90deg,
+                   var(--raised) 25%, color-mix(in srgb, var(--raised) 55%, var(--line)) 50%, var(--raised) 75%);
+                   background-size: 200% 100%; animation: shine 1.3s linear infinite; }
+  .story.ghost i.a { width: 24%; height: 9px; }
+  .story.ghost i.b { width: 88%; height: 18px; }
+  .story.ghost i.c { width: 62%; }
+  .story.ghost.lead i.b { height: 26px; width: 70%; }
+  @keyframes shine { to { background-position: -200% 0; } }
+  .stories.one { grid-template-columns: minmax(0, 1fr); }
+  .stories.one .story a.title { font-size: 17px; }
+  .story .foot button.star { margin-left: 0; color: var(--soft); }
+  .story .foot button.star + button { margin-left: 0; }
+  .story .foot span { margin-right: auto; }
+  .story .foot button.star.on { color: #e3b341; }
+  .story .foot button.star.on svg { fill: currentColor; }
+  .story .foot button.star svg { width: 15px; height: 15px; transition: transform .2s; }
+  .story .foot button.star:active svg { transform: scale(1.35); }
+  .ideas { margin: 0; border-top: 1px solid var(--line); }
   .ideas button { display: flex; align-items: baseline; gap: 16px; width: 100%; background: transparent; border: 0;
                   border-bottom: 1px solid var(--line); padding: 15px 2px; text-align: left; min-width: 0;
                   transition: padding .2s, color .2s; }
@@ -133,7 +189,7 @@
   .meta button:hover { color: var(--text); }
   .meta button svg { width: 14px; height: 14px; }
 
-  footer { min-width: 0; padding: 8px max(14px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom))
+  footer { min-width: 0; padding: 8px max(14px, env(safe-area-inset-right)) max(22px, calc(env(safe-area-inset-bottom) + 10px))
            max(14px, env(safe-area-inset-left)); }
   #form { max-width: 780px; margin: 0 auto; display: flex; align-items: flex-end; gap: 6px; background: var(--panel);
           border: 1px solid var(--line); border-radius: 22px; padding: 6px 6px 6px 8px; box-shadow: var(--shadow);
@@ -206,7 +262,7 @@
   .empty { color: var(--soft); text-align: center; padding: 26px 0; }
 
   #stats { display: flex; gap: 6px 22px; justify-content: center; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
-           max-width: 100%; margin: 8px auto 0; color: var(--soft); font-size: 12px; white-space: nowrap;
+           max-width: 100%; margin: 14px auto 0; color: var(--soft); font-size: 12px; white-space: nowrap;
            font-variant-numeric: tabular-nums; }
   #stats::-webkit-scrollbar { display: none; }
   .stat { display: inline-flex; align-items: center; gap: 6px; flex: none; }
@@ -228,6 +284,8 @@
 
   @media (max-width: 600px) {
     body { font-size: 16px; }
+    .stories { grid-template-columns: minmax(0, 1fr); }
+    .part { margin-top: 32px; }
     #log { padding: 10px 14px 22px; gap: 18px; }
     .ideas span { display: none; }
     .figures { gap: 10px 26px; }
@@ -257,6 +315,8 @@
   <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></symbol>
   <symbol id="i-chats" viewBox="0 0 24 24"><path d="M12 7v5l3 2"/><circle cx="12" cy="12" r="8.500"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></symbol>
+  <symbol id="i-again" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.2M20 4v7h-7"/></symbol>
   <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
   <symbol id="i-go" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
@@ -279,6 +339,13 @@
       <h1 id="greet">Good day.</h1>
       <p class="lede">Ask me anything. I look it up, read your files, and remember what you tell me about yourself.</p>
       <div class="figures" id="figures"></div>
+      <div id="briefing" hidden>
+        <div class="part"><h2>For you today</h2><small id="feed-when"></small>
+          <button id="saved-open" type="button" title="Stories you kept"><svg><use href="#i-star"/></svg><span id="saved-count">Saved</span></button>
+          <button id="feed-make" type="button" title="Look for news again"><svg><use href="#i-again"/></svg>Refresh</button></div>
+        <div class="stories" id="stories"></div>
+      </div>
+      <div class="part"><h2>Try asking</h2><small></small></div>
       <div class="ideas" id="ideas"></div>
     </section>
   </div>
@@ -301,8 +368,13 @@
     <div class="tabs" role="tablist">
       <button type="button" role="tab" data-page="p-memory" aria-selected="true">Memory</button>
       <button type="button" role="tab" data-page="p-files" aria-selected="false">Files</button>
+      <button type="button" role="tab" data-page="p-saved" aria-selected="false">Saved</button>
     </div>
     <button class="round" id="close" type="button" title="Close"><svg><use href="#i-x"/></svg></button>
+  </div>
+  <div class="page" id="p-saved" hidden>
+    <p class="lead">Stories you kept with the star. What you keep also tells me what you care about.</p>
+    <div class="stories one" id="saved"></div>
   </div>
   <div class="page" id="p-memory">
     <p class="lead">What I know about you. Add your own notes (accounts, addresses, anything), change a line and press Enter to keep it.</p>
@@ -392,6 +464,118 @@ function figure(value, label) {
   box.appendChild(el("span", "", label));
 }
 
+// The briefing: news in what the owner follows, found and written on the board's side.
+const shown = new Set();
+let drawn = "";
+function drawFeed(news) {
+  const list = news.stories || [], open = news.building ? Math.min(news.pending || 0, 4) : 0;
+  $("briefing").hidden = !list.length && !news.building;
+  $("feed-when").textContent = news.building ? "looking for news..." : news.at ? "updated " + ago(news.at * 1000) : "";
+  $("feed-make").classList.toggle("busy", !!news.building);
+  $("saved-count").textContent = kept.length ? "Saved " + kept.length : "Saved";
+  // Only what changed is drawn again, and only a new story moves in.
+  const now = JSON.stringify([list, open]);
+  if (now === drawn) return;
+  drawn = now;
+  const box = $("stories");
+  box.textContent = "";
+  list.forEach((story, n) => {
+    const card = box.appendChild(storyCard(story, n === 0));
+    if (shown.has(story.url + story.title)) card.classList.add("still");
+    shown.add(story.url + story.title);
+  });
+  // A place for each topic that is still being read.
+  for (let n = 0; n < open; n++) {
+    const wait = box.appendChild(el("article", "story ghost" + (!list.length && n === 0 ? " lead" : "")));
+    for (const part of ["a", "b", "c"]) wait.appendChild(el("i", part));
+  }
+}
+
+// While a new briefing is made, show it as it grows.
+let watching = false;
+async function watchFeed() {
+  if (watching) return;
+  watching = true;
+  for (let n = 0; n < 150; n++) {
+    await new Promise(done => setTimeout(done, 500));
+    let news;
+    try { news = await (await api("feed")).json(); } catch (e) { continue; }
+    if (!hello.hidden) drawFeed(news);
+    if (!news.building) break;
+  }
+  watching = false;
+}
+
+async function remakeFeed() {
+  if (watching) return;
+  drawFeed({building: true, pending: 4, stories: []});
+  try { await api("feed", {rebuild: true}); } catch (e) { /* the old one comes back with the next look */ }
+  watchFeed();
+}
+
+// Stories the owner kept with the star. The board holds them.
+let kept = [];
+const isKept = url => kept.some(s => s.url === url);
+
+async function loadKept() {
+  try { kept = (await (await api("saved")).json()).saved || []; } catch (e) { /* the stars stay empty */ }
+}
+
+async function star(story, button) {
+  const on = !isKept(story.url);
+  button.classList.toggle("on", on);
+  try {
+    kept = (await (await api("saved", on ? {save: story} : {remove: story.url})).json()).saved || [];
+  } catch (e) { button.classList.toggle("on", !on); }
+  $("saved-count").textContent = kept.length ? "Saved " + kept.length : "Saved";
+  for (const b of document.querySelectorAll(".star")) b.classList.toggle("on", isKept(b.dataset.url));
+  if (!$("p-saved").hidden) drawKept();
+}
+
+function storyCard(story, lead) {
+  const card = el("article", "story" + (lead ? " lead" : ""));
+  const topic = card.appendChild(el("div", "topic", story.topic));
+  if (story.new) topic.appendChild(el("i", "", "new"));
+  const title = card.appendChild(el("a", "title", story.title));
+  if (/^https?:\/\//.test(story.url)) title.href = story.url;
+  title.target = "_blank";
+  title.rel = "noopener noreferrer";
+  if (story.summary) card.appendChild(el("p", "", story.summary));
+  const foot = card.appendChild(el("div", "foot"));
+  foot.appendChild(el("span", "", story.host));
+  const keep_ = foot.appendChild(el("button", "star" + (isKept(story.url) ? " on" : "")));
+  keep_.type = "button";
+  keep_.title = "Keep this story";
+  keep_.setAttribute("aria-label", "Keep this story");
+  keep_.dataset.url = story.url;
+  keep_.appendChild(icon("star"));
+  keep_.addEventListener("click", () => star(story, keep_));
+  const more = foot.appendChild(el("button", "", "Tell me more"));
+  more.type = "button";
+  more.appendChild(icon("arrow"));
+  more.addEventListener("click", () => {
+    if (stop) return;
+    drawer(false);
+    ask("Tell me more about this: " + story.title);
+  });
+  return card;
+}
+
+function drawKept() {
+  const box = $("saved");
+  box.textContent = "";
+  if (!kept.length) box.appendChild(el("p", "lead", "Nothing kept yet. Press the star on a story."));
+  for (const story of kept) {
+    const card = box.appendChild(storyCard(story, false));
+    if (story.at) card.querySelector(".foot span").textContent = story.host + ", kept " + ago(story.at * 1000);
+  }
+}
+
+async function showKept() {
+  await loadKept();
+  drawKept();
+}
+
 async function welcome() {
   const d = new Date(), h = d.getHours();
   $("day").textContent = LONG_DAYS[d.getDay()] + ", " + d.getDate() + " " + LONG_MONTHS[d.getMonth()];
@@ -416,11 +600,18 @@ async function welcome() {
   // Subjects the owner comes back to, newest first.
   const subjects = facts.map(f => f.text.match(/^The user often asks about (.+?)\.?$/)).filter(Boolean)
                         .map(m => m[1]).filter(t => !/^(self|me|myself)$/.test(t)).reverse().slice(0, 2);
-  const ideas = [["What is in the news today?", "from the web"]];
+  let news = {};
+  try { news = await (await api("feed")).json(); } catch (e) { /* no briefing, the rest still shows */ }
+  await loadKept();
+  drawn = "";
+  drawFeed(news);
+  if (news.building) watchFeed();
+  // What to ask: first what was thought up for the owner, then what always fits.
+  const ideas = (news.ideas || []).map(i => [i.ask, i.why || "for you"]);
   for (const t of subjects) ideas.push(["What is new in " + t + "?", "you often ask"]);
   ideas.push(["What do you know about me?", "from memory"]);
   if (docs.length) ideas.push(["Sum up my files in five lines.", "from your files"]);
-  ideas.push(["Plan my evening: something to cook and something to watch.", "for you"]);
+  ideas.push(["What is in the news today?", "from the web"]);
   const box = $("ideas");
   box.textContent = "";
   ideas.slice(0, 5).forEach(([ask_, why], n) => {
@@ -865,7 +1056,7 @@ function addNote() {
 function tab(page) {
   for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", b.dataset.page === page);
   for (const p of document.querySelectorAll(".page")) p.hidden = p.id !== page;
-  if (page === "p-files") showFiles(); else showMemory();
+  if (page === "p-files") showFiles(); else if (page === "p-saved") showKept(); else showMemory();
 }
 
 // --- The board, live, in one line at the foot of the page
@@ -928,6 +1119,8 @@ $("new-add").addEventListener("click", addNote);
 $("new-text").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addNote(); } });
 $("find").addEventListener("input", drawMemory);
 $("profile-make").addEventListener("click", () => showProfile(true));
+$("feed-make").addEventListener("click", remakeFeed);
+$("saved-open").addEventListener("click", () => drawer(true, "p-saved"));
 $("fresh").addEventListener("click", fresh);
 $("past").addEventListener("click", e => { e.stopPropagation(); listChats(); });
 document.addEventListener("click", e => { if (!$("chats").contains(e.target)) $("chats").hidden = true; });
