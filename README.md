@@ -54,15 +54,18 @@ cd oraspi
 ./oraspi configure                                   # 2. Wi-Fi and SSH key
 ./oraspi build                                       # 3. build the image
 scripts/flash.sh /dev/sdX                            # 4. write the SD card
-ssh root@192.168.1.23                                # 5. log in to the Pi
+./oraspi ssh                                         # 5. log in to the Pi
 ```
 
 After a change, build again and send the update to the running Pi:
 
 ```sh
 ./oraspi build
-scripts/ota.sh 192.168.1.23
+./oraspi ota
 ```
+
+You never type the address of the Pi. The commands that talk to it (`ssh`,
+`ota`, `ai`, `model`, `find`) look for it on your network and remember it.
 
 | Step | Linux | macOS | Windows |
 |---|---|---|---|
@@ -174,12 +177,24 @@ it on the serial console:
 oraspi: wlan0 192.168.1.23
 ```
 
-Without a serial cable, look for the host name `oraspi` in your router's list
-of DHCP clients. Then log in:
+You do not need the address. Log in with:
 
 ```sh
-ssh root@192.168.1.23
+./oraspi ssh
 ```
+
+The first time, the command looks on your network for hosts that answer on
+the SSH port like the board does, and asks them with your SSH key. It keeps
+the address that worked in `.oraspi-board`. When the address changes later,
+it looks again. `./oraspi find` prints the address, for `ssh root@ADDRESS`,
+`scp` or a browser. The examples below show `192.168.1.23`: yours is
+different.
+
+If the search finds nothing: the computer and the Pi must be on the same
+network (the search covers the /24 network of the computer), and the Wi-Fi
+name and password in `.env` must be right. The host name `oraspi` in your
+router's list of DHCP clients also shows the address, and you can give it
+yourself: `./oraspi ssh 192.168.1.23`, or set `ORASPI_BOARD`.
 
 ### 6. Update over SSH (OTA)
 
@@ -187,7 +202,8 @@ Change something, build, and send the new build to the running board:
 
 ```
 $ ./oraspi build
-$ scripts/ota.sh 192.168.1.23
+$ ./oraspi ota
+Board: 192.168.1.23
 Update: oraspi 1.0-20261219123635
 Sending 9 MiB to slot b (83 boot files are already on the board).
 Root file system: 64 MiB written to /dev/mmcblk0p3 and checked in 10 s.
@@ -201,7 +217,8 @@ Done in 38 s.
 See which system is in each slot:
 
 ```
-$ scripts/ota.sh 192.168.1.23 --status
+$ ./oraspi ota --status
+Board: 192.168.1.23
 Slot a: 1.0-20261219122329
 Slot b: 1.0-20261219123635, running, default
 ```
@@ -209,7 +226,8 @@ Slot b: 1.0-20261219123635, running, default
 Go back to the previous system:
 
 ```
-$ scripts/ota.sh 192.168.1.23 --rollback
+$ ./oraspi ota --rollback
+Board: 192.168.1.23
 Rebooting into slot a for a trial boot.
 Waiting for the board to start slot a.
 Slot a is now the default. Slot b keeps the previous system.
@@ -219,7 +237,7 @@ Done in 18 s.
 If the new system does not start, nothing is lost:
 
 ```
-$ scripts/ota.sh 192.168.1.23
+$ ./oraspi ota
 ...
 Rebooting into slot b for a trial boot.
 Waiting for the board to start slot b.
@@ -249,17 +267,19 @@ error: The update was not kept. The board runs the previous system.
 | `./oraspi help` | Show the list of commands. |
 | `./oraspi ai` | Chat with the assistant on the board, in the terminal. |
 | `./oraspi ai lan on` | Open the chat page to the local network as `https://oraspi.local`. `off` closes it. |
-| `./oraspi ai learn PATH` | Teach the assistant a text file or a folder. Run again to bring it up to date. |
+| `./oraspi ai learn PATH` | Give the assistant a text file, a PDF or a folder. Run again to bring it up to date. |
 | `./oraspi ai docs` | List the learned files. `./oraspi ai unlearn NAME` removes one. |
 | `./oraspi ssh` | Log in to the board as `root`. It finds the board like `ai` does. |
 | `scripts/flash.sh` | List the removable disks (Linux). |
 | `scripts/flash.sh /dev/sdX` | Write `out/oraspi-raspberrypi3-64.wic.xz` to the card. |
 | `scripts/flash.sh /dev/sdX FILE` | Write another image (`.wic.xz` or `.wic`). |
-| `scripts/ota.sh ADDRESS` | Send `out/oraspi-raspberrypi3-64.ota` to the board. |
-| `scripts/ota.sh ADDRESS FILE.ota` | Send another update file. |
-| `scripts/ota.sh ADDRESS --status` | Show the system in each slot. |
-| `scripts/ota.sh ADDRESS --rollback` | Go back to the system in the other slot. |
-| `scripts/model.sh ADDRESS FILE.gguf` | Send a language model to the board and start it. |
+| `./oraspi find` | Find the board on the local network and print its address. |
+| `./oraspi ota` | Send `out/oraspi-raspberrypi3-64.ota` to the board. |
+| `./oraspi ota FILE.ota` | Send another update file. |
+| `./oraspi ota --status` | Show the system in each slot. |
+| `./oraspi ota --rollback` | Go back to the system in the other slot. |
+| `./oraspi model FILE.gguf` | Send a language model to the board and start it. |
+| `scripts/ota.sh ADDRESS ...`, `scripts/model.sh ADDRESS ...` | The same with an address that you give. |
 | `scripts/model.sh ADDRESS --status` | Show the model and the server. |
 | `docker volume rm oraspi-work` | Remove all build data, including downloads and the cache. |
 
@@ -269,7 +289,7 @@ On Windows, `.\oraspi.cmd` takes the same commands as `./oraspi`.
 key or other ssh options, set `ORASPI_SSH_OPTS`:
 
 ```sh
-ORASPI_SSH_OPTS="-i $HOME/.ssh/oraspi" scripts/ota.sh 192.168.1.23
+ORASPI_SSH_OPTS="-i $HOME/.ssh/oraspi" ./oraspi ota
 ```
 
 `ota.sh` exits with 0 on success and with another value when the update is not
@@ -314,7 +334,7 @@ The tested model is
 use it. Download the file, then:
 
 ```sh
-scripts/model.sh 192.168.1.23 LFM2.5-350M-QAD-Q4_0.gguf
+./oraspi model LFM2.5-350M-QAD-Q4_0.gguf
 ```
 
 ```
@@ -405,6 +425,28 @@ Limits, as measured with LFM2.5-350M:
   sometimes misses the point of a question. This is the limit of a model of
   this size. The next section is the way around it.
 
+### Your own files
+
+The assistant keeps two things about you: the facts it gathers from what you
+say (the memory), and your own documents (the files). Give it a file in one
+of three ways:
+
+- On the chat page: the **Files** button, or drop files on the page.
+- In the terminal: `./oraspi ai learn PATH` for a file or a whole folder.
+- On the page, `/files` lists them and `/unlearn NAME` removes one. In the
+  terminal: `./oraspi ai docs` and `./oraspi ai unlearn NAME`.
+
+Text files and PDFs work (up to 20 MB on the page). The board reads a PDF
+itself and keeps its text in `/data/brain/files`, not the PDF. A scan is a
+picture and has no text to read. The text is cut into pieces and indexed, so
+a question that a file answers is answered from it, with the file named
+under the answer. The model on the board also reads each new file once for
+facts about you and adds them to the memory. That takes a few seconds for
+each piece, behind the chat.
+
+Files never leave the board. A question that a file answers is answered by
+the model on the board, also when a remote model is set up.
+
 ### A bigger model for general questions
 
 The model on the board is good with your own data and weak at everything
@@ -417,11 +459,15 @@ service you pick.
 On the board (`./oraspi ssh`), give the address, the model name and, if the
 service has them, its web search tool and a second, fast model that sorts
 the messages. A service counts the use of each model apart, so a web search
-does not use up the sorting. The command asks for the API key and
+does not use up the sorting. Both can be lists with commas. A free tier
+gives each model a number of requests a day (100 at Groq when this was
+written), and each message costs two: one to sort it, one to answer it. When
+a model has no requests left, the next one in the list is asked, and after
+the last one the board answers by itself. The command asks for the API key and
 does not show it:
 
 ```sh
-oraspi-llm remote https://api.groq.com/openai/v1 openai/gpt-oss-120b browser_search qwen/qwen3.8-27b
+oraspi-llm remote https://api.groq.com/openai/v1 openai/gpt-oss-120b,qwen/qwen3.8-27b browser_search qwen/qwen3.8-27b,openai/gpt-oss-20b
 ```
 
 `oraspi-llm remote off` removes it. The model names of a service change. Its
@@ -447,6 +493,14 @@ The files are never sent. The sorting also fills the memory, on the board:
   tech, money or other. `/memory` lists the facts by group. For an answer,
   the assistant takes the facts of the message's group and the facts that
   share a word with it, not the whole memory.
+- **Context.** The sorting sees the two turns before a message, so "save
+  this" keeps what was said just before.
+- **A sign.** Under an answer, `memorized: ...` shows each fact that went
+  into the memory with this message.
+- **Nothing lost.** A message with a word for yourself in it (I, my, me...)
+  always gets a look for facts. When the remote model found nothing in such
+  a statement, or has no requests left, the model on the board looks while
+  the answer is written.
 - **Other words for a question,** so "what age am I" finds a fact that says
   "29 years old".
 - **Your interests.** The third message about a subject adds a fact such as

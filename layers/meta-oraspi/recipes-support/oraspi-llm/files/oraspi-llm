@@ -20,7 +20,9 @@
 #                                   use a bigger model on the internet for messages
 #                                   that are not about the owner. TOOL is a tool
 #                                   of the service itself, such as browser_search.
-#                                   ROUTER is a second model that sorts the messages
+#                                   ROUTER is a second model that sorts the messages.
+#                                   MODEL and ROUTER can be lists with commas: when
+#                                   one has no requests left, the next one is asked
 #   share on|off                    let the model on the internet see the facts of
 #                                   the memory that fit a question, or not (default)
 #   install SHA256 [NAME] < MODEL   write a model, check it, restart the server

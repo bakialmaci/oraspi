@@ -37,10 +37,14 @@ On your computer, without the container:
   ai lan on   Open the chat page as https://oraspi.local (off: close it)
   ai learn P  Teach the assistant a text file or a folder (docs: list them)
   ssh         Log in to the board
+  ota         Send the last build to the board (--status, --rollback)
+  model FILE  Send a language model to the board
+  find        Print the address of the board
+
+These find the board on the local network by themselves.
 
 Flash out/oraspi-raspberrypi3-64.wic.xz with scripts/flash.sh (Linux)
-or Raspberry Pi Imager (macOS, Windows). Update a running board with
-scripts/ota.sh BOARD-ADDRESS.
+or Raspberry Pi Imager (macOS, Windows).
 EOF
 }
 

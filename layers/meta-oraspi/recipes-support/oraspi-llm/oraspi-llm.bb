@@ -37,4 +37,5 @@ do_install() {
 
 FILES:${PN} += "/data"
 RDEPENDS:${PN} = "llama-cpp e2fsprogs-mke2fs curl openssl-bin busybox \
-    python3-core python3-io python3-json python3-netclient python3-netserver python3-html"
+    python3-core python3-io python3-json python3-netclient python3-netserver python3-html \
+    python3-pypdf"

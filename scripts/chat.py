@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 try:
@@ -39,6 +40,7 @@ except ImportError:
 SAVED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".oraspi-board")
 TEXT_FILES = (".md", ".markdown", ".txt", ".rst", ".org", ".csv", ".log")
 MAX_FILE = 300000
+MAX_PDF = 20000000
 
 HELP = """  /new        start a new conversation
   /memory     show what the assistant knows about you
@@ -105,7 +107,7 @@ def find_board():
         except OSError:
             die("no network. Give the address: oraspi ai BOARD")
     net = me.rsplit(".", 1)[0]
-    print(dim(f"  Looking for the board on {net}.0/24 ..."))
+    print(dim(f"  Looking for the board on {net}.0/24 ..."), file=sys.stderr)
     hosts = [f"{net}.{i}" for i in range(1, 255) if f"{net}.{i}" != me]
     with ThreadPoolExecutor(64) as pool:
         banners = list(pool.map(ssh_banner, hosts))
@@ -194,8 +196,9 @@ def show_docs(url):
 
 
 def learn(url, paths):
-    """Send text files to the board. A folder is kept in step: changed files
-    are sent again, and files that are gone from it are forgotten."""
+    """Send text files and PDFs to the board. A folder is kept in step:
+    changed files are sent again, and files that are gone from it are
+    forgotten."""
     known = {d["name"]: d["sha"] for d in call(url, "/docs")["docs"]}
     sent = same = skipped = 0
     for path in paths:
@@ -210,20 +213,33 @@ def learn(url, paths):
         names = []
         for file in files:
             name = os.path.relpath(file, base).replace(os.sep, "/")
+            pdf = file.lower().endswith(".pdf")
             try:
-                if not file.lower().endswith(TEXT_FILES) or os.path.getsize(file) > MAX_FILE:
+                if not file.lower().endswith(TEXT_FILES + (".pdf",)) \
+                        or os.path.getsize(file) > (MAX_PDF if pdf else MAX_FILE):
                     raise ValueError
-                with open(file, encoding="utf-8") as f:
-                    text = f.read()
+                with open(file, "rb") as f:
+                    data = f.read()
+                text = "" if pdf else data.decode("utf-8")
             except (OSError, ValueError):
                 skipped += 1
-                print(dim(f"  skipped {name} (not a text file, or over {MAX_FILE // 1000} kB)"))
+                print(dim(f"  skipped {name} (not a text file or a PDF, or too big)"))
                 continue
             names.append(name)
-            if known.get(name) == hashlib.sha256(text.encode()).hexdigest():
+            if known.get(name) == hashlib.sha256(data).hexdigest():
                 same += 1
                 continue
-            got = call(url, "/docs", {"name": name, "text": text})["pieces"]
+            if pdf:
+                # The board reads the PDF and keeps its text.
+                req = urllib.request.Request(url + "/upload", data, {"X-Name": urllib.parse.quote(name)})
+                try:
+                    with urllib.request.urlopen(req, timeout=600) as r:
+                        got = json.load(r)["pieces"]
+                except urllib.error.HTTPError as e:
+                    print(dim(f"  skipped {name} ({json.load(e).get('error', e.code)})"))
+                    continue
+            else:
+                got = call(url, "/docs", {"name": name, "text": text})["pieces"]
             if got:
                 sent += 1
                 print(f"  learned {name} ({got} pieces)")
@@ -243,6 +259,7 @@ def ask(url, messages):
     text = ""
     timings = {}
     sources = []
+    memorized = []
     # Until the first words come: a mark that turns.
     done = threading.Event()
 
@@ -273,6 +290,7 @@ def ask(url, messages):
                 chunk = json.loads(line[6:])
                 timings = chunk.get("timings") or timings
                 sources = chunk.get("sources") or sources
+                memorized += chunk.get("memorized") or []
                 for choice in chunk.get("choices", []):
                     piece = choice.get("delta", {}).get("content") or ""
                     if piece:
@@ -287,6 +305,8 @@ def ask(url, messages):
     finally:
         waited()
     print()
+    for fact in memorized:
+        print(dim("  memorized: " + fact))
     if sources:
         print(dim("  from: " + ", ".join(sources)))
     return text, timings
@@ -302,7 +322,7 @@ def remember(board):
 
 def main():
     usage = ("usage: oraspi ai [BOARD] | oraspi ai learn PATH... | oraspi ai docs | oraspi ai unlearn NAME\n"
-             "       oraspi ai lan on|off | oraspi ssh [BOARD]")
+             "       oraspi ai lan on|off | oraspi ssh [BOARD] | oraspi find")
     mode, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("", [])
     lan = files = None
     if mode == "ai" and args[:1] == ["lan"]:
@@ -313,9 +333,15 @@ def main():
         if (args[0] == "docs") != (len(args) == 1) or (args[0] == "unlearn" and len(args) != 2):
             die(usage)
         files, args = args, []
-    if mode not in ("ai", "ssh") or len(args) > 1 or (args and args[0].startswith("-")):
+    if mode not in ("ai", "ssh", "find") or len(args) > 1 or (args and args[0].startswith("-")):
         die(usage)
     board = (args[0] if args else os.environ.get("ORASPI_BOARD")) or find_board()
+
+    if mode == "find":
+        # For other scripts: the address alone, on standard output.
+        remember(board)
+        print(board)
+        return
 
     if mode == "ssh":
         if not ssh_banner(board):

@@ -28,10 +28,13 @@
 <form id="form">
   <input id="text" autocomplete="off" autofocus placeholder="Message">
   <button id="send">Send</button>
+  <button id="pick" type="button" title="Give the assistant a file of yours: text or PDF">Files</button>
+  <input id="files" type="file" multiple hidden accept=".pdf,.txt,.md,.markdown,.rst,.org,.csv,.log,text/*">
 </form>
 <script>
 const HELP = "\n  /new        start a new conversation\n  /memory     show what the assistant knows about you" +
-  "\n  /forget N   remove fact number N\n  remember that ...   keep a note as you wrote it\n";
+  "\n  /forget N   remove fact number N\n  /files      list your files (add one with the Files button, or drop it here)" +
+  "\n  /unlearn NAME   remove a file\n  remember that ...   keep a note as you wrote it\n";
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const log = document.getElementById("log"), text = document.getElementById("text");
@@ -66,7 +69,7 @@ async function ask(msg) {
   const dots = setInterval(() => { wait.textContent = "thinking" + ".".repeat(Math.floor(Date.now() / 400) % 4); }, 200);
   const waited = () => { clearInterval(dots); wait.remove(); };
   const start = Date.now();
-  let answer = "", timings = null, sources = null;
+  let answer = "", timings = null, sources = null, memorized = [];
   stop = new AbortController();
   try {
     const res = await api("chat", {messages: turns}, stop.signal);
@@ -84,6 +87,7 @@ async function ask(msg) {
         const chunk = JSON.parse(line.slice(6));
         timings = chunk.timings || timings;
         sources = chunk.sources || sources;
+        memorized = memorized.concat(chunk.memorized || []);
         for (const c of chunk.choices || []) {
           const piece = (c.delta && c.delta.content) || "";
           answer += piece;
@@ -99,6 +103,7 @@ async function ask(msg) {
   waited();
   stop = null;
   if (answer) turns.push({role: "assistant", content: answer}); else turns.pop();
+  for (const fact of memorized) add("dim", "\n  memorized: " + fact);
   if (sources) add("dim", "\n  from: " + sources.join(", "));
   if (timings) {
     add("dim", "\n  " + timings.predicted_n + " tokens, " + timings.predicted_per_second.toFixed(1) +
@@ -130,16 +135,58 @@ async function memory(forget) {
   }
 }
 
+// Your own files: text and PDF. The board keeps their text, indexes it and
+// reads it for facts about you.
+async function give(list) {
+  for (const file of list) {
+    const line = add("dim", "\n  " + file.name + ": reading...");
+    try {
+      const res = await fetch("upload", {method: "POST", body: file,
+                                         headers: {"X-Name": encodeURIComponent(file.name)}});
+      const r = await res.json();
+      line.textContent = "\n  " + file.name + ": " + (res.ok ? "kept, " + r.words + " words in " + r.pieces +
+        " pieces. I am reading it for facts about you." : r.error);
+    } catch (e) {
+      line.textContent = "\n  " + file.name + ": error: " + e.message;
+    }
+  }
+  add("dim", "\n");
+}
+
+async function files(forget) {
+  try {
+    if (forget) {
+      const r = await (await api("docs", {forget})).json();
+      add("dim", r.forgotten.length ? "\n  Removed.\n" : "\n  There is no file with that name.\n");
+      return;
+    }
+    const list = (await (await api("docs")).json()).docs;
+    add("dim", list.length ? "\n" + list.map(d => "  " + d.name + "  (" + d.pieces + " pieces" +
+        (d.read < d.pieces ? ", " + d.read + " read for facts so far" : "") + ")").join("\n") + "\n"
+                           : "\n  No files yet. Add one with the Files button.\n");
+  } catch (e) {
+    add("dim", "\n  error: " + e.message + "\n");
+  }
+}
+
+const picker = document.getElementById("files");
+document.getElementById("pick").addEventListener("click", () => picker.click());
+picker.addEventListener("change", () => { give([...picker.files]); picker.value = ""; });
+document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("drop", e => { e.preventDefault(); give([...e.dataTransfer.files]); });
+
 document.getElementById("form").addEventListener("submit", e => {
   e.preventDefault();
   const msg = text.value.trim();
   if (!msg || stop) return;
   text.value = "";
-  const forget = msg.match(/^\/forget\s+(\d+)$/);
+  const forget = msg.match(/^\/forget\s+(\d+)$/), unlearn = msg.match(/^\/unlearn\s+(.+)$/);
   if (msg === "/new") { turns = []; add("dim", "\n  New conversation.\n"); }
   else if (msg === "/help") add("dim", HELP);
   else if (msg === "/memory") memory(0);
   else if (forget) memory(Number(forget[1]));
+  else if (msg === "/files") files("");
+  else if (unlearn) files(unlearn[1]);
   else if (msg.startsWith("/")) add("dim", "\n  Unknown command. /help lists the commands.\n");
   else ask(msg);
 });
