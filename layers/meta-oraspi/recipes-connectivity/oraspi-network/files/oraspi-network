@@ -1,0 +1,68 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          oraspi-network
+# Required-Start:    $local_fs
+# Default-Start:     S
+# Default-Stop:      0 6
+# Short-Description: Wi-Fi and Ethernet with DHCP
+### END INIT INFO
+
+# Runs in the background so the rest of the boot does not wait for the network.
+
+WPA_CONF=/etc/wpa_supplicant/wpa_supplicant-wlan0.conf
+RUN=/var/run
+
+# Wait for an interface to appear. $2 is the limit in tenths of a second.
+wait_iface() {
+    i=0
+    while [ ! -e /sys/class/net/$1 ]; do
+        [ $i -ge $2 ] && return 1
+        sleep 0.1
+        i=$((i + 1))
+    done
+}
+
+dhcp() {
+    ip link set $1 up
+    udhcpc -b -T 1 -i $1 -x hostname:$(hostname) -p $RUN/udhcpc.$1.pid
+}
+
+wifi() {
+    wait_iface wlan0 100 || { echo "oraspi-network: no wlan0" > /dev/console; return; }
+    ip link set wlan0 up
+    wpa_supplicant -B -i wlan0 -c $WPA_CONF -P $RUN/wpa_supplicant.wlan0.pid
+    # Start DHCP once the link is authorized, so no DISCOVER is lost.
+    i=0
+    while [ "$(cat /sys/class/net/wlan0/operstate)" != up ] && [ $i -lt 300 ]; do
+        sleep 0.1
+        i=$((i + 1))
+    done
+    dhcp wlan0
+}
+
+ethernet() {
+    wait_iface eth0 200 && dhcp eth0
+}
+
+case "$1" in
+start)
+    ip link set lo up
+    wifi < /dev/null > /dev/null 2>&1 &
+    ethernet < /dev/null > /dev/null 2>&1 &
+    ;;
+stop)
+    for f in $RUN/udhcpc.*.pid $RUN/wpa_supplicant.wlan0.pid; do
+        [ -f "$f" ] && kill $(cat "$f") 2> /dev/null
+    done
+    killall ntpd 2> /dev/null
+    ;;
+restart)
+    $0 stop
+    sleep 1
+    $0 start
+    ;;
+*)
+    echo "Usage: $0 {start|stop|restart}" >&2
+    exit 1
+    ;;
+esac

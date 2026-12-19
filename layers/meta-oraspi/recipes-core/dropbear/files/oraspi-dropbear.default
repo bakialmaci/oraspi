@@ -1,0 +1,2 @@
+# Key-only login (-s). Root may log in with a key from authorized_keys.
+DROPBEAR_EXTRA_ARGS="-s"

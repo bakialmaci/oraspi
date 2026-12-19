@@ -1,0 +1,13 @@
+#!/bin/sh
+# udhcpc hook. On a new lease: show the address on the serial console and
+# start time sync (the Pi has no RTC and TLS needs a correct clock).
+
+case "$1" in
+bound)
+    echo "oraspi: $interface $ip" > /dev/console
+    pidof ntpd > /dev/null || ntpd -p pool.ntp.org
+    ;;
+renew)
+    pidof ntpd > /dev/null || ntpd -p pool.ntp.org
+    ;;
+esac

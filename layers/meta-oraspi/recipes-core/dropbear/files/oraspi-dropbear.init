@@ -1,0 +1,36 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          sshd
+# Required-Start:    $local_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Dropbear SSH server
+### END INIT INFO
+
+DAEMON=/usr/sbin/dropbear
+PIDFILE=/var/run/dropbear.pid
+DROPBEAR_PORT=22
+DROPBEAR_EXTRA_ARGS=
+
+[ -r /etc/default/dropbear ] && . /etc/default/dropbear
+[ -x "$DAEMON" ] || exit 0
+
+case "$1" in
+start)
+    mkdir -p /etc/dropbear
+    start-stop-daemon -S -p $PIDFILE -x $DAEMON -- \
+        -R -p $DROPBEAR_PORT -P $PIDFILE $DROPBEAR_EXTRA_ARGS
+    ;;
+stop)
+    start-stop-daemon -K -p $PIDFILE -x $DAEMON
+    ;;
+restart)
+    $0 stop
+    sleep 1
+    $0 start
+    ;;
+*)
+    echo "Usage: $0 {start|stop|restart}" >&2
+    exit 1
+    ;;
+esac

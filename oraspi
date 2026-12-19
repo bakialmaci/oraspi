@@ -1,0 +1,26 @@
+#!/bin/sh
+# oraspi command line for Linux and macOS. Every command runs in the build
+# container. Run "./oraspi help" for the list of commands.
+set -e
+cd "$(dirname "$0")"
+
+IMAGE=oraspi-builder
+VOLUME=oraspi-work
+
+command -v docker > /dev/null || { echo "error: Docker is not installed." >&2; exit 1; }
+
+# On Linux the container user takes the host IDs, so out/ and .env stay yours.
+build_args=
+if [ "$(uname -s)" = Linux ]; then
+    build_args="--build-arg UID=$(id -u) --build-arg GID=$(id -g)"
+fi
+
+# Quick when nothing changed: every step comes from the Docker cache.
+if ! log=$(docker build -q -t $IMAGE $build_args docker 2>&1); then
+    echo "$log" >&2
+    exit 1
+fi
+
+tty=
+[ -t 0 ] && [ -t 1 ] && tty=-it
+exec docker run --rm $tty --init -v "$PWD:/src" -v $VOLUME:/work $IMAGE "$@"

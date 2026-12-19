@@ -1,0 +1,4 @@
+
+oraspi build. Main target:
+    oraspi-image
+
