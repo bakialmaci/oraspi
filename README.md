@@ -56,9 +56,11 @@ Writing to an SD card is done on the host, because Docker on macOS and Windows
 cannot reach the card.
 
 - Linux: `scripts/flash.sh` with no argument lists the removable disks. Then
-  `scripts/flash.sh /dev/sdX`. It refuses system disks and partitions and asks
-  you to type the device name again before it writes. It uses `bmaptool` when
-  installed, otherwise `dd`.
+  `scripts/flash.sh /dev/sdX`. It refuses system disks and partitions, checks
+  the image, and asks you to type the device name again before it writes. It
+  uses `bmaptool` when installed, otherwise `dd`. To write an image from another
+  place, give its path: `scripts/flash.sh /dev/sdX path/to/image.wic.xz` (an
+  unpacked `.wic` works too).
 - macOS and Windows: [Raspberry Pi Imager](https://www.raspberrypi.com/software/).
   Choose "Use custom", select the `.wic.xz` file, choose the card, and answer
   "No" when it offers OS customisation.

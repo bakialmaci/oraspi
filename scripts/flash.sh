@@ -3,9 +3,11 @@
 # Docker). On macOS and Windows use Raspberry Pi Imager, see README.md.
 # Everything on the card is erased.
 #
-# Usage: scripts/flash.sh <device> [image.wic.xz]
+# Usage: scripts/flash.sh <device> [image.wic.xz | image.wic]
 #   With no device, lists the disks that look like SD cards or USB drives.
 set -e
+# A failed decompress must stop the script, not end in "Done".
+(set -o pipefail) 2> /dev/null && set -o pipefail
 
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 DEV="$1"
@@ -20,7 +22,7 @@ die() {
 [ "$(uname -s)" = Linux ] || die "This script is for Linux. Use Raspberry Pi Imager."
 
 if [ -z "$DEV" ]; then
-    echo "Usage: $0 <device> [image.wic.xz]"
+    echo "Usage: $0 <device> [image.wic.xz | image.wic]"
     echo
     echo "Removable disks:"
     lsblk -d -o NAME,SIZE,MODEL,TRAN,RM | awk 'NR == 1 || $NF == 1 || /usb|mmc/'
@@ -34,10 +36,21 @@ if lsblk -no MOUNTPOINTS "$DEV" | grep -qE '^/$|^/boot|^/home|^/usr|^/var'; then
     die "$DEV holds a system mount. Refusing."
 fi
 
+# Check the image before the card is touched.
+case "$IMG" in
+    *.xz)
+        xz -t "$IMG" || die "$IMG is damaged or not an xz file. Copy it again."
+        ;;
+    *)
+        [ "$(od -An -tx1 -j510 -N2 "$IMG" | tr -d ' \n')" = 55aa ] ||
+            die "$IMG is not a disk image. Give the .wic.xz or the unpacked .wic file."
+        ;;
+esac
+
 lsblk -o NAME,SIZE,MODEL,TRAN,MOUNTPOINTS "$DEV"
-printf 'All data on %s will be erased. Type the device name again to go on: ' "$DEV"
+printf 'All data on %s will be erased. Type %s to go on: ' "$DEV" "$DEV"
 read -r answer
-[ "$answer" = "$DEV" ] || die "Stopped."
+[ "$answer" = "$DEV" ] || die "Stopped. Nothing was written."
 
 for part in $(lsblk -lnpo NAME "$DEV" | tail -n +2); do
     sudo umount "$part" 2> /dev/null || true
@@ -45,8 +58,10 @@ done
 
 if command -v bmaptool > /dev/null && [ -f "$BMAP" ]; then
     sudo bmaptool copy --bmap "$BMAP" "$IMG" "$DEV"
-else
+elif [ "$IMG" != "${IMG%.xz}" ]; then
     xzcat "$IMG" | sudo dd of="$DEV" bs=4M conv=fsync status=progress
-fi
+else
+    sudo dd if="$IMG" of="$DEV" bs=4M conv=fsync status=progress
+fi || die "Writing $DEV failed. Write the card again before you use it."
 sync
 echo "Done. Put the card in the Pi and power it on."
