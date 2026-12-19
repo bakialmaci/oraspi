@@ -535,17 +535,29 @@ The files are never sent. The sorting also fills the memory, on the board:
   and plans. It is made again when facts change, shown on top of the panel,
   and given to the model for every message about you, so an answer tells who
   and what belongs together and does not list loose facts.
-- **For you today.** The first screen is a briefing made for you. Every
-  three hours a remote model picks what you follow from the profile and from
-  what you ask about, `oraspi-osint` searches each topic, and the model
-  writes up to eight short stories with a link to the source. A topic the
-  model wrote little about is filled with the headlines of the day, so the
-  screen also has news when no model answers. Under it are three requests
-  thought up for you and your day. **Refresh** makes it again: all topics
-  are searched at the same time, the headlines show as soon as a search
-  comes back, and the written stories take their place one topic after the
-  other. The choice of topics is made twice a day, so a refresh does not
-  wait for it. It needs `oraspi-llm share on`.
+- **For you today.** The first screen is a briefing made for you. Twice a
+  day a remote model lays out what you read, from the profile, from what you
+  ask about and from the stories you keep: eight to ten areas (such as
+  world news, technology, your sport, travel, food, your city), each with
+  three or four branches (travel by kind of trip, for example). Every three
+  hours, and on **Refresh**, one branch from each of six areas is searched
+  by `oraspi-osint`, always the ones shown longest ago, and stories that
+  were shown before stay out, so every refresh brings other areas and other
+  news. All branches are searched at the same time: the headlines show as
+  soon as a search comes back, and the written stories take their place.
+  Under it are three requests thought up for you and your day. It needs
+  `oraspi-llm share on`.
+- **Read it here.** A press on a story opens it in a sheet over the page:
+  the board fetches the article and shows its picture, title, paper, date,
+  reading time and text, without the menus and banners of the site. The
+  sheet has buttons to keep the story, to ask the assistant about it and to
+  open the site. The board reads only pages that are stories of the briefing
+  or kept ones, never an address on the home network. A site that refuses
+  to be read shows a note and the button to open it.
+- **Three days on the shelf.** Every story a search brings is kept for
+  three days, shown or not. A round that brings little new, or a search
+  that does not answer, is filled from the shelf with stories that were not
+  shown yet, so the screen stays full.
 - **Saved.** The star on a story keeps it; the kept stories are in the
   **Saved** tab of the panel. Keeping a story also writes one fact for its
   topic into the memory ("The user is interested in ..."), so the profile

@@ -42,6 +42,7 @@ model on the board when that one found nothing or did not answer.
                     {"edit": ID, "text": TEXT, "group": GROUP}
   GET  /feed        news and ideas for the owner, for the first screen
   POST /feed        start making them again; GET /feed shows them as they come
+  GET  /story?url=  the article behind a story, to read on the page
   GET  /saved       the stories the owner kept
   POST /saved       {"save": STORY} or {"remove": URL}
   GET  /profile     the picture of the owner that is made from the facts
@@ -61,6 +62,7 @@ import http.client
 import hashlib
 import json
 import math
+import random
 import os
 import re
 import ssl
@@ -98,6 +100,9 @@ PROFILE = DIR + "/profile.json"
 FEED = DIR + "/feed.json"
 FEED_EVERY = 3 * 3600
 SAVED = DIR + "/saved.json"
+NEWS = DIR + "/news.json"
+NEWS_DAYS = 3
+MAX_NEWS = 3000
 MAX_SAVED = 300
 # The parts of life that facts and messages are sorted into. "me" is who the
 # owner is: name, age, where they live. It is part of every conversation.
@@ -587,11 +592,12 @@ def stats():
     return out
 
 
-def look_up(words):
-    """What oraspi-osint finds on the web for these words. An empty list
-    when it finds nothing or does not answer."""
+def look_up(words, news=False):
+    """What oraspi-osint finds on the web for these words, or only the news
+    on them. An empty list when it finds nothing or does not answer."""
     try:
-        with urllib.request.urlopen(OSINT + urllib.parse.quote(words), timeout=14) as res:
+        with urllib.request.urlopen((OSINT.replace("/search?", "/news?") if news else OSINT)
+                                    + urllib.parse.quote(words), timeout=14) as res:
             return [r for r in json.load(res)["results"] if r.get("text") or r.get("title")]
     except (OSError, ValueError, KeyError, TypeError):
         return []
@@ -940,19 +946,27 @@ def build_profile(conf, force=False):
 
 
 FEED_TOPICS = (
-    "You choose what one person wants to follow, for the first screen of their personal assistant. Below is "
+    "You lay out what one person wants to read, for the first screen of their personal assistant. Below is "
     "what the assistant knows about them. Answer with JSON only, in this form:\n"
-    '{"topics": [{"name": "...", "search": "..."}], "ideas": [{"ask": "...", "why": "..."}]}\n'
-    "topics: 5 things this person would want news about, spread over their whole life and not one side of "
-    "it: the sport, league or team they follow, the city they live in, what they like to do in free time, "
-    "places they like or want to visit, and at most 2 from the field they work in now. Never a company they "
-    "worked for before. Each one concrete, like a league, a city or a technology, never a word like news, "
-    "self or general. name is a short title. search is the words to type into a news search to get the "
-    "newest on it.\n"
+    '{"areas": [{"name": "...", "branches": [{"name": "...", "search": "..."}]}], '
+    '"ideas": [{"ask": "...", "why": "..."}]}\n'
+    "areas: 8 to 10 wide fields of news and reading, each a different side of this person's life and of the "
+    "world around them, so that the screen is never one-sided. Take from fields like these and fit them to "
+    "the person: world and politics of the countries they belong to, economy and money, technology, "
+    "science, their sport, travel, culture and going out, food, health and body, their city, their own "
+    "field of work. Leave out a field that means nothing to this person. name is one or two words.\n"
+    "branches: 3 or 4 for every area, each a narrower corner of it that this person would enjoy, and each "
+    "different in kind from the others. For travel, as an example, branches by kind of trip: nature, city "
+    "trips, winter, summer, culture. For technology: the tools of their work, new devices, artificial "
+    "intelligence, space. Some branches straight from what the person likes, some next to it, so that they "
+    "also find new things. Each concrete enough to search. Never a company they worked for before. name is "
+    "a short title. search is two to four plain words to type into a news search to get the newest on it, "
+    "without years and without words like latest or news.\n"
     "ideas: 3 requests this person could give the assistant today, written as the person would say them, "
     "that fit their life, their household, the season and the day: something to do, cook, watch, learn or "
     "plan. Each different in kind. why is three or four words that say why it fits them. Nothing about "
     "health problems.")
+SHOW = 6
 FEED_WRITE = (
     "You write a part of the morning briefing of one person. Below is what a web search found today on one "
     "topic the person follows, every item with a number. An item is one headline, or the text of a news page "
@@ -1006,7 +1020,7 @@ def save_story(story):
     that is kept shows what they care about. One fact for each topic, with
     the last story that was kept in it."""
     kept = {k: " ".join(str(story.get(k) or "").split())[:n]
-            for k, n in (("topic", 40), ("title", 160), ("summary", 400), ("url", 600), ("host", 60))}
+            for k, n in (("area", 24), ("topic", 40), ("title", 160), ("full", 200), ("date", 40), ("summary", 400), ("url", 600), ("host", 60))}
     if not kept["title"] or not kept["url"].startswith(("http://", "https://")):
         return False
     kept["at"] = int(time.time())
@@ -1046,6 +1060,58 @@ def ask_json(conf, task, text, most=1500, quick=False):
     return None
 
 
+class Shelf:
+    """Every story that a search brought, kept for three days. When a search
+    brings nothing new or does not answer, the briefing is filled from here."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        try:
+            with open(NEWS) as f:
+                self.all = {s["url"]: s for s in json.load(f) if s.get("url")}
+        except (OSError, ValueError, TypeError, KeyError):
+            self.all = {}
+
+    def add(self, stories):
+        now = int(time.time())
+        with self.lock:
+            for s in stories:
+                old = self.all.get(s["url"])
+                # A story that was written out wins over its bare headline.
+                if not old or (s.get("summary") and not old.get("summary")):
+                    self.all[s["url"]] = dict(s, got=old["got"] if old else now)
+            live = sorted((s for s in self.all.values() if now - s.get("got", 0) < NEWS_DAYS * 86400),
+                          key=lambda s: -s["got"])[:MAX_NEWS]
+            self.all = {s["url"]: s for s in live}
+            with open(NEWS + ".new", "w") as f:
+                json.dump(live, f)
+            os.replace(NEWS + ".new", NEWS)
+
+    def take(self, without, area="", topic="", most=2):
+        """Kept stories that were not shown yet, the newest first: of one
+        topic, else of its area, else of any, at most two a topic."""
+        now = time.time()
+        with self.lock:
+            free = sorted((s for s in self.all.values()
+                           if s["url"] not in without and now - s.get("got", 0) < NEWS_DAYS * 86400),
+                          key=lambda s: (not s.get("summary"), -s["got"]))
+        if topic or area:
+            return ([s for s in free if s["topic"] == topic] or [s for s in free if s["area"] == area])[:most]
+        out, count = [], {}
+        for s in free:
+            if count.get(s["topic"], 0) < 2 and len(out) < most:
+                count[s["topic"]] = count.get(s["topic"], 0) + 1
+                out.append(s)
+        return out
+
+    def size(self):
+        with self.lock:
+            return len(self.all)
+
+
+shelf = Shelf()
+
+
 def mixed(stories):
     """In turns over the topics, so that one topic does not fill the screen."""
     turn, order = {}, []
@@ -1059,6 +1125,9 @@ def feed_now():
     """The briefing as it is this moment: the kept one, or while a new one
     is made, what is ready of it and how many topics are still open."""
     kept = feed() or {"at": 0, "stories": [], "ideas": []}
+    # The page needs the stories and the layout, not the bookkeeping.
+    kept = {k: v for k, v in kept.items() if k not in ("seen", "shown")}
+    kept["shelf"] = shelf.size()
     with feed_lock:
         if feed_live["building"]:
             kept = dict(kept, building=True, pending=feed_live["pending"])
@@ -1068,11 +1137,11 @@ def feed_now():
 
 
 def feed_plan(conf, old, now):
-    """The topics to follow and the ideas for today. A model picks them from
-    the profile, twice a day: the choice changes slowly, and a new briefing
-    should not wait for it."""
-    if old.get("plan") and now - old.get("planned", 0) < PLAN_EVERY:
-        return old["plan"], old.get("ideas", []), old["planned"]
+    """The areas the owner reads, each with its branches, and the ideas for
+    today. A model lays them out from the profile, twice a day: the layout
+    changes slowly, and a new briefing should not wait for it."""
+    if old.get("tree") and now - old.get("planned", 0) < PLAN_EVERY:
+        return old["tree"], old.get("ideas", []), old["planned"]
     kept = profile()
     about = kept["text"] if kept else "\n".join(f["text"] for f in memory.facts()[-80:])
     if not about.strip():
@@ -1086,27 +1155,47 @@ def feed_plan(conf, old, now):
     if stars:
         about += ("\n\nStories the user chose to keep, the newest first. They show best what the user wants "
                   "more of:\n" + "\n".join(stars))
-    plan = ask_json(conf, FEED_TOPICS, "Today is %s.\n\n%s" % (time.strftime("%A %d %B %Y"), about), 700)
+    plan = ask_json(conf, FEED_TOPICS, "Today is %s.\n\n%s" % (time.strftime("%A %d %B %Y"), about), 2500)
+    short = lambda text, n: " ".join(str(text).split())[:n]
     try:
-        topics = [[" ".join(str(t["name"]).split())[:40], " ".join(str(t["search"]).split())[:80]]
-                  for t in plan["topics"] if t.get("name") and t.get("search")][:5]
-        ideas = [{"ask": " ".join(str(i["ask"]).split())[:160], "why": " ".join(str(i.get("why", "")).split())[:40]}
+        tree = []
+        for a in plan["areas"][:10]:
+            branches = [[short(b["name"], 40), short(b["search"], 80)] for b in a.get("branches", [])
+                        if b.get("name") and b.get("search")][:4]
+            if a.get("name") and branches:
+                tree.append({"name": short(a["name"], 24), "branches": branches})
+        ideas = [{"ask": short(i["ask"], 160), "why": short(i.get("why", ""), 40)}
                  for i in plan.get("ideas", []) if i.get("ask")][:3]
     except (KeyError, TypeError, AttributeError):
-        # No model for the choice now: the old one is better than none.
-        return old.get("plan", []), old.get("ideas", []), old.get("planned", 0)
-    return topics, ideas, int(now)
+        tree = []
+    if not tree:
+        # No model for the layout now: the old one is better than none.
+        return old.get("tree", []), old.get("ideas", []), old.get("planned", 0)
+    return tree, ideas, int(now)
 
 
-def feed_topic(conf, name, words, before):
+def feed_pick(tree, shown):
+    """What to show this time: one branch from each of SHOW areas, always
+    the ones that were shown longest ago, so that every refresh brings
+    other areas and other corners of them. By chance among equals."""
+    last = lambda area, branch: shown.get(area + "/" + branch, 0)
+    areas = sorted(tree, key=lambda a: (max(last(a["name"], b[0]) for b in a["branches"]), random.random()))
+    picked = []
+    for a in areas[:SHOW]:
+        name, words = min(a["branches"], key=lambda b: (last(a["name"], b[0]), random.random()))
+        picked.append((a["name"], name, words))
+    return picked
+
+
+def feed_topic(conf, area, name, words, before):
     """One topic of the briefing. The headlines of today show at once, as
     they are; then a quick model writes the stories and they take the place
     of the headlines."""
     def story(r, title, summary):
-        paper = r.get("title", "").rpartition(" - ")[2][:40] if r["source"] == "news" else ""
-        return {"topic": name, "title": title[:120], "summary": summary[:400], "url": r["url"],
-                "host": paper or host(r["url"]), "new": bool(before) and r["url"] not in before,
-                "source": r["source"]}
+        paper = (r.get("paper") or "")[:40]
+        return {"area": area, "date": (r.get("date") or "")[:40], "topic": name, "title": title[:120], "summary": summary[:400], "url": r["url"],
+                "full": r.get("title", "")[:200],
+                "host": paper or host(r["url"]), "source": r["source"]}
 
     def show(stories):
         with feed_lock:
@@ -1114,13 +1203,29 @@ def feed_topic(conf, name, words, before):
 
     # Headlines of today first, then pages that were read, then the rest.
     order = {"news": 0, "page": 1, "web": 2}
+    got = look_up(words, news=True)
+    if len(got) < 4:
+        # Narrow search words bring little: the plain name of the branch brings more.
+        got += [r for r in look_up("%s %s" % (area, name), news=True) if r.get("url") not in {g.get("url") for g in got}]
+    found = [r for r in sorted(got, key=lambda r: order.get(r.get("source"), 9))
+             if r.get("url") and r.get("source") in order]
+    bare = lambda r: story(r, r["title"].rpartition(" - ")[0] if r.get("paper")
+                           and r["title"].endswith(" - " + r["paper"]) else r["title"], "")
+    shelf.add([bare(r) for r in found if r["source"] == "news" and r.get("title")])
+    fresh = [r for r in found if r["url"] not in before]
+    if not fresh:
+        # Nothing new from the search: first what is kept and was not shown.
+        kept = shelf.take(before, area, name)
+        if kept:
+            show(kept)
+            return
+    # What was shown before stays out, unless there is nothing else.
     items, seen = [], set()
-    for r in sorted(look_up(words), key=lambda r: order.get(r.get("source"), 9)):
-        if r.get("url") and r["url"] not in seen and r.get("source") in order and len(seen) < 7:
+    for r in fresh or found:
+        if r["url"] not in seen and len(seen) < 7:
             seen.add(r["url"])
             items.append(r)
-    plain = [story(r, r["title"].rpartition(" - ")[0], "") for r in items
-             if r["source"] == "news" and " - " in r.get("title", "")]
+    plain = [bare(r) for r in items if r["source"] == "news" and r.get("title")]
     show(plain[:2])
     if not items:
         return
@@ -1143,6 +1248,7 @@ def feed_topic(conf, name, words, before):
     except (KeyError, TypeError, ValueError, AttributeError):
         pass
     # The topic shows something also when the model wrote little or nothing.
+    shelf.add(stories)
     taken = {s["url"] for s in stories}
     show((stories + [s for s in plain if s["url"] not in taken])[:2])
 
@@ -1165,33 +1271,40 @@ def build_feed(conf, force=False):
     try:
         feed_at[0] = now
         with feed_lock:
-            feed_live.update(building=True, pending=len(old.get("plan", [])) or 5, stories=[])
-        topics, ideas, planned = feed_plan(conf, old, now)
-        if not topics:
+            feed_live.update(building=True, pending=SHOW, stories=[])
+        tree, ideas, planned = feed_plan(conf, old, now)
+        shown = old.get("shown", {}) if old.get("planned") == planned else {}
+        picked = feed_pick(tree, shown)
+        if not picked:
             return False
         with feed_lock:
-            feed_live["pending"] = len(topics)
-        before = {s.get("url") for s in old.get("stories", [])}
+            feed_live["pending"] = len(picked)
+        before = set(old.get("seen", []))
 
-        def work(name, words):
+        def work(area, name, words):
             try:
-                feed_topic(conf, name, words, before)
+                feed_topic(conf, area, name, words, before)
             finally:
                 with feed_lock:
                     feed_live["pending"] -= 1
 
-        workers = [threading.Thread(target=work, args=tuple(t)) for t in topics]
+        workers = [threading.Thread(target=work, args=p) for p in picked]
         for t in workers:
             t.start()
         for t in workers:
             t.join()
         with feed_lock:
             stories = mixed(feed_live["stories"])[:10]
+        if len(stories) < 8:
+            # A thin round: the rest comes from what the last days brought.
+            stories = mixed(stories + shelf.take(before | {s["url"] for s in stories}, most=10 - len(stories)))
         if not stories:
             return False
+        for area, name, _ in picked:
+            shown[area + "/" + name] = int(now)
         with open(FEED + ".new", "w") as f:
-            json.dump({"at": int(now), "stories": stories, "ideas": ideas, "topics": [t[0] for t in topics],
-                       "plan": topics, "planned": planned}, f)
+            json.dump({"at": int(now), "stories": stories, "ideas": ideas, "tree": tree, "planned": planned,
+                       "shown": shown, "seen": ([s["url"] for s in stories] + old.get("seen", []))[:400]}, f)
         os.replace(FEED + ".new", FEED)
         return True
     finally:
@@ -1531,6 +1644,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {"docs": docs.listing()})
             elif self.path == "/saved":
                 self.reply(200, {"saved": saved()})
+            elif self.path.startswith("/story?"):
+                # The article behind a story of the briefing or a kept one,
+                # and no other page: the board is not a way to fetch any address.
+                url = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("url", [""])[0]
+                known = [s for s in feed_now().get("stories", []) + saved() if s.get("url") == url]
+                if not known:
+                    self.reply(404, {"error": "not a story of the briefing"})
+                else:
+                    try:
+                        with urllib.request.urlopen(OSINT.replace("/search?q=", "/read?u=") + urllib.parse.quote(url, safe="")
+                                                    + "&t=" + urllib.parse.quote(known[0].get("full") or known[0]["title"]),
+                                                    timeout=20) as res:
+                            self.reply(200, json.load(res))
+                    except (OSError, ValueError):
+                        self.reply(200, {"error": "the page did not answer"})
             elif self.path == "/feed":
                 self.reply(200, feed_now())
             elif self.path == "/profile":

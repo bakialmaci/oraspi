@@ -35,14 +35,26 @@
         stroke-linecap: round; stroke-linejoin: round; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-  header { display: flex; align-items: center; gap: 2px; padding: 4px max(12px, env(safe-area-inset-right)) 4px
-           max(16px, env(safe-area-inset-left)); padding-top: max(4px, env(safe-area-inset-top)); z-index: 2;
-           background: linear-gradient(var(--bg) 55%, transparent); position: relative; }
-  .brand { font: italic 500 19px/1 var(--serif); letter-spacing: -.01em; margin-right: auto; display: flex;
-           align-items: baseline; gap: 7px; }
-  .brand i { width: 6px; height: 6px; border-radius: 50%; background: var(--good); align-self: center;
-             box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 22%, transparent); transition: background .3s; }
-  .brand i.off { background: var(--bad); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 22%, transparent); }
+  /* The bar lies over the page: clear at the top, frosted once the page moves under it. */
+  header { display: flex; align-items: center; gap: 2px; padding: 5px max(12px, env(safe-area-inset-right)) 5px
+           max(16px, env(safe-area-inset-left)); padding-top: max(5px, env(safe-area-inset-top)); z-index: 2;
+           position: fixed; top: 0; left: 0; right: 0; border-bottom: 1px solid transparent;
+           transition: background .25s, border-color .25s, backdrop-filter .25s; }
+  body.moved header { background: color-mix(in srgb, var(--bg) 62%, transparent); border-bottom-color: var(--line);
+                      -webkit-backdrop-filter: saturate(1.6) blur(18px); backdrop-filter: saturate(1.6) blur(18px); }
+  /* The mark: a berry whose seeds are the nodes of a small network, with
+     two leaves on top. It takes the colour of the visit, and goes pale when
+     the board is silent. */
+  .brand { margin-right: auto; display: flex; align-items: center; gap: 8px; color: var(--text);
+           font: 600 17px/1 var(--sans); letter-spacing: -.025em; }
+  .brand b { font-weight: 600; }
+  .brand svg { width: 24px; height: 24px; flex: none; color: var(--g1, var(--accent)); stroke: none;
+               transition: color .4s, opacity .4s; }
+  .brand svg .leaf { fill: var(--g3, var(--good)); stroke: none; }
+  .brand svg .link { fill: none; stroke: currentColor; stroke-width: .9; opacity: .55; }
+  .brand svg .node { fill: currentColor; stroke: var(--bg); stroke-width: .8; }
+  .brand.off svg { color: var(--soft); opacity: .65; }
+  .brand.off svg .leaf { fill: var(--soft); }
   .icon { display: grid; place-items: center; width: 34px; height: 34px; background: transparent; border: 0;
           border-radius: 10px; color: var(--soft); transition: background .15s, color .15s; }
   .icon:hover { background: var(--raised); color: var(--text); }
@@ -50,22 +62,22 @@
 
   main { flex: 1; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scroll-behavior: smooth;
          position: relative; }
-  #log { max-width: 780px; margin: 0 auto; padding: 14px 16px 28px; display: flex; flex-direction: column; gap: 22px;
+  #log { max-width: 780px; margin: 0 auto; padding: calc(58px + env(safe-area-inset-top)) 16px 28px; display: flex; flex-direction: column; gap: 22px;
          min-width: 0; }
   #log > * { min-width: 0; max-width: 100%; }
 
   /* The first screen: a greeting, the day, and what could be asked. */
   #glow { position: absolute; inset: -20% -10% auto; height: 70%; pointer-events: none; opacity: .55; filter: blur(70px);
-          background: radial-gradient(38% 46% at 28% 40%, color-mix(in srgb, var(--accent) 46%, transparent), transparent 70%),
-                      radial-gradient(34% 42% at 70% 30%, color-mix(in srgb, #b07cff 38%, transparent), transparent 70%),
-                      radial-gradient(30% 40% at 55% 75%, color-mix(in srgb, var(--good) 26%, transparent), transparent 70%);
+          background: radial-gradient(38% 46% at 28% 40%, color-mix(in srgb, var(--g1, var(--accent)) 46%, transparent), transparent 70%),
+                      radial-gradient(34% 42% at 70% 30%, color-mix(in srgb, var(--g2, #b07cff) 38%, transparent), transparent 70%),
+                      radial-gradient(30% 40% at 55% 75%, color-mix(in srgb, var(--g3, var(--good)) 26%, transparent), transparent 70%);
           animation: drift 18s ease-in-out infinite alternate; transition: opacity .6s; }
   body.talk #glow { opacity: 0; }
   @keyframes drift { to { transform: translate3d(4%, 5%, 0) scale(1.08); } }
   #hello { position: relative; margin: clamp(18px, 9vh, 96px) 0 0; }
   #hello .day { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--soft); margin: 0 0 14px; }
   #hello h1 { font: 400 clamp(34px, 8.5vw, 62px)/1.04 var(--serif); letter-spacing: -.028em; margin: 0; text-wrap: balance; }
-  #hello h1 em { font-style: italic; color: color-mix(in srgb, var(--text) 62%, var(--accent)); }
+  #hello h1 em { font-style: italic; color: color-mix(in srgb, var(--text) 62%, var(--g1, var(--accent))); }
   #hello .lede { color: var(--soft); margin: 16px 0 0; max-width: 44ch; font-size: 16.5px; }
   .figures { display: flex; flex-wrap: wrap; gap: 10px 34px; margin: 30px 0 0; }
   .figures div { min-width: 0; }
@@ -95,6 +107,9 @@
   .story .topic i { font-style: normal; letter-spacing: .08em; font-size: 10px; color: var(--good);
                     border: 1px solid color-mix(in srgb, var(--good) 45%, transparent); border-radius: 99px;
                     padding: 0 6px; }
+  .story .topic b { font-weight: 600; color: var(--text); }
+  .story .topic b::after { content: "/"; margin-left: 8px; color: var(--soft); font-weight: 400; }
+  .story .topic span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .story a.title { font: 400 19px/1.28 var(--serif); letter-spacing: -.012em; color: var(--text);
                    text-decoration: none; margin: 8px 0 0; overflow-wrap: anywhere; text-wrap: balance; }
   .story.lead a.title { font-size: clamp(23px, 5.4vw, 30px); line-height: 1.16; letter-spacing: -.02em; }
@@ -118,6 +133,60 @@
   .story.ghost i.c { width: 62%; }
   .story.ghost.lead i.b { height: 26px; width: 70%; }
   @keyframes shine { to { background-position: -200% 0; } }
+  /* A story, read here: a sheet in the middle over the frosted page. */
+  #reader { position: fixed; inset: 0; z-index: 6; display: grid; place-items: center; padding: 24px;
+            background: color-mix(in srgb, var(--bg) 55%, transparent);
+            -webkit-backdrop-filter: blur(16px) saturate(1.3); backdrop-filter: blur(16px) saturate(1.3);
+            animation: fade .2s both; }
+  #reader[hidden] { display: none; }
+  @keyframes fade { from { opacity: 0; } }
+  #reader > article { position: relative; width: min(740px, 100%); max-height: min(880px, 100%); display: flex;
+                      flex-direction: column; background: var(--panel); border: 1px solid var(--line);
+                      border-radius: 22px; box-shadow: 0 30px 80px rgba(0, 0, 0, .45); overflow: hidden;
+                      animation: lift .28s cubic-bezier(.2, .8, .2, 1) both; }
+  @keyframes lift { from { opacity: 0; transform: translateY(14px) scale(.985); } }
+  #reader-close { position: absolute; top: 12px; right: 12px; z-index: 1; width: 36px; height: 36px;
+                  background: color-mix(in srgb, var(--panel) 80%, transparent); color: var(--text);
+                  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+  #reader-body { overflow-y: auto; overscroll-behavior: contain; padding: 0 0 8px; min-width: 0; }
+  #reader-body img { display: block; width: 100%; max-height: 320px; object-fit: cover; background: var(--raised); }
+  #reader-body .in { padding: 26px clamp(18px, 5vw, 44px) 10px; }
+  #reader-body .topic { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--accent);
+                        display: flex; gap: 8px; padding-right: 44px; }
+  #reader-body .topic b { color: var(--text); font-weight: 600; }
+  #reader-body h1 { font: 400 clamp(26px, 6vw, 36px)/1.12 var(--serif); letter-spacing: -.022em; margin: 12px 0 0;
+                    text-wrap: balance; overflow-wrap: anywhere; }
+  #reader-body .by { color: var(--soft); font-size: 13px; margin: 14px 0 0; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  #reader-body .lead-in { font: 400 19px/1.5 var(--serif); color: color-mix(in srgb, var(--text) 82%, var(--soft));
+                          margin: 20px 0 0; padding: 0 0 20px; border-bottom: 1px solid var(--line); }
+  #reader-body .text { font: 400 17.5px/1.68 var(--serif); margin-top: 20px; overflow-wrap: anywhere; }
+  #reader-body .text p { margin: 0 0 1.05em; }
+  #reader-body .text h2 { font: 500 21px/1.3 var(--serif); margin: 1.5em 0 .5em; letter-spacing: -.012em; }
+  #reader-body .text blockquote { margin: 1.2em 0; padding: 2px 0 2px 18px; border-left: 2px solid var(--accent);
+                                  font-style: italic; color: color-mix(in srgb, var(--text) 85%, var(--soft)); }
+  #reader-body .text ul { margin: 0 0 1.05em; padding-left: 1.2em; }
+  #reader-body .note { color: var(--soft); font: 14.5px/1.55 var(--sans); margin: 20px 0 8px; }
+  #reader-body .ghost i { display: block; height: 13px; margin: 14px 0; border-radius: 6px; background: linear-gradient(90deg,
+                          var(--raised) 25%, color-mix(in srgb, var(--raised) 55%, var(--line)) 50%, var(--raised) 75%);
+                          background-size: 200% 100%; animation: shine 1.3s linear infinite; }
+  #reader-foot { display: flex; align-items: center; gap: 8px; padding: 12px clamp(14px, 4vw, 28px);
+                 padding-bottom: max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line);
+                 background: var(--panel); }
+  #reader-foot button, #reader-foot a { display: flex; align-items: center; gap: 7px; border: 1px solid var(--line);
+                 background: transparent; color: var(--text); border-radius: 99px; padding: 8px 14px; font-size: 13.5px;
+                 text-decoration: none; white-space: nowrap; }
+  #reader-foot button:hover, #reader-foot a:hover { background: var(--raised); }
+  #reader-foot svg { width: 15px; height: 15px; }
+  #reader-foot .star.on { color: #e3b341; border-color: color-mix(in srgb, #e3b341 50%, transparent); }
+  #reader-foot .star.on svg { fill: currentColor; }
+  #reader-foot a { margin-left: auto; background: var(--text); color: var(--bg); border-color: var(--text); }
+  #reader-foot a:hover { background: color-mix(in srgb, var(--text) 86%, var(--bg)); }
+  @media (max-width: 600px) {
+    #reader { padding: 0; place-items: end center; }
+    #reader > article { max-height: 94dvh; border-radius: 22px 22px 0 0; border-width: 1px 0 0; }
+    #reader-foot span { display: none; }
+    #reader-foot a span { display: inline; }
+  }
   .stories.one { grid-template-columns: minmax(0, 1fr); }
   .stories.one .story a.title { font-size: 17px; }
   .story .foot button.star { margin-left: 0; color: var(--soft); }
@@ -286,7 +355,7 @@
     body { font-size: 16px; }
     .stories { grid-template-columns: minmax(0, 1fr); }
     .part { margin-top: 32px; }
-    #log { padding: 10px 14px 22px; gap: 18px; }
+    #log { padding: calc(54px + env(safe-area-inset-top)) 14px 22px; gap: 18px; }
     .ideas span { display: none; }
     .figures { gap: 10px 26px; }
     .figures b { font-size: 26px; }
@@ -315,6 +384,7 @@
   <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/></symbol>
   <symbol id="i-chats" viewBox="0 0 24 24"><path d="M12 7v5l3 2"/><circle cx="12" cy="12" r="8.500"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-8 8M10 6H6a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-4"/></symbol>
   <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></symbol>
   <symbol id="i-again" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.2M20 4v7h-7"/></symbol>
   <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
@@ -325,7 +395,7 @@
 </svg>
 
 <header>
-  <div class="brand"><i id="alive" title="The board answers"></i>oraspi</div>
+  <div class="brand" id="alive" title="The board answers"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="leaf" d="M12 6.2C11.6 4 9.9 2.6 7.6 2.6c.2 2.2 1.9 3.6 4.4 3.6zm0 0c.4-2.2 2.1-3.6 4.4-3.6-.2 2.2-1.9 3.6-4.4 3.6z"/><path class="link" d="M6.6 10.2h10.8M6.6 10.2l2.7 5M17.4 10.2l-2.7 5M12 10.2l-2.7 5M12 10.2l2.7 5M9.3 15.2h5.4M9.3 15.2l2.7 5M14.7 15.2l-2.7 5"/><circle class="node" cx="6.6" cy="10.2" r="2.1"/><circle class="node" cx="12" cy="10.2" r="2.1"/><circle class="node" cx="17.4" cy="10.2" r="2.1"/><circle class="node" cx="9.3" cy="15.2" r="2.1"/><circle class="node" cx="14.7" cy="15.2" r="2.1"/><circle class="node" cx="12" cy="20.2" r="2.1"/></svg><b>oraspi</b></div>
   <button class="icon" id="fresh" type="button" title="New conversation" aria-label="New conversation"><svg><use href="#i-new"/></svg></button>
   <button class="icon" id="past" type="button" title="Your last conversations" aria-label="Your last conversations"><svg><use href="#i-chats"/></svg></button>
   <button class="icon" id="know" type="button" title="Memory and files" aria-label="Memory and files"><svg><use href="#i-brain"/></svg></button>
@@ -363,6 +433,13 @@
 <div id="chats" hidden></div>
 
 <div id="shade"></div>
+<div id="reader" hidden>
+  <article role="dialog" aria-modal="true" aria-label="Story">
+    <button class="round" id="reader-close" type="button" title="Close" aria-label="Close"><svg><use href="#i-x"/></svg></button>
+    <div id="reader-body"></div>
+    <div id="reader-foot"></div>
+  </article>
+</div>
 <aside id="panel" aria-label="Memory and files">
   <div class="top">
     <div class="tabs" role="tablist">
@@ -445,11 +522,25 @@ function now() {
 
 // Stay at the bottom while an answer grows, unless the reader scrolled up.
 let follow = true;
-scroll.addEventListener("scroll", () => { follow = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 90; });
+scroll.addEventListener("scroll", () => {
+  follow = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 90;
+  document.body.classList.toggle("moved", scroll.scrollTop > 6);
+}, {passive: true});
 function down(force) {
   if (force) follow = true;
   if (follow) scroll.scrollTop = scroll.scrollHeight;
 }
+
+// The glow behind the first screen: other colours at every visit, always
+// three that go together: one hue, a near one and a far one.
+(function glow() {
+  const hue = Math.floor(Math.random() * 360), turn = Math.random() < .5 ? 1 : -1;
+  const tone = (h, s, l) => "hsl(" + ((h % 360) + 360) % 360 + " " + s + "% " + l + "%)";
+  const root = document.documentElement.style;
+  root.setProperty("--g1", tone(hue, 82, 64));
+  root.setProperty("--g2", tone(hue + turn * (35 + Math.random() * 30), 76, 66));
+  root.setProperty("--g3", tone(hue - turn * (110 + Math.random() * 50), 62, 56));
+})();
 
 // --- The first screen: a greeting by name, the day, and questions that fit
 // what the assistant knows about the owner.
@@ -470,7 +561,8 @@ let drawn = "";
 function drawFeed(news) {
   const list = news.stories || [], open = news.building ? Math.min(news.pending || 0, 4) : 0;
   $("briefing").hidden = !list.length && !news.building;
-  $("feed-when").textContent = news.building ? "looking for news..." : news.at ? "updated " + ago(news.at * 1000) : "";
+  $("feed-when").textContent = news.building ? "looking for news..." : news.at ? "updated " + ago(news.at * 1000)
+    + (news.shelf ? ", " + news.shelf + " stories kept" : "") : "";
   $("feed-make").classList.toggle("busy", !!news.building);
   $("saved-count").textContent = kept.length ? "Saved " + kept.length : "Saved";
   // Only what changed is drawn again, and only a new story moves in.
@@ -534,12 +626,20 @@ async function star(story, button) {
 
 function storyCard(story, lead) {
   const card = el("article", "story" + (lead ? " lead" : ""));
-  const topic = card.appendChild(el("div", "topic", story.topic));
+  const topic = card.appendChild(el("div", "topic"));
+  if (story.area) topic.appendChild(el("b", "", story.area));
+  topic.appendChild(el("span", "", story.topic));
   if (story.new) topic.appendChild(el("i", "", "new"));
   const title = card.appendChild(el("a", "title", story.title));
   if (/^https?:\/\//.test(story.url)) title.href = story.url;
   title.target = "_blank";
   title.rel = "noopener noreferrer";
+  // A plain press opens the story here; with a key held, the site in a tab.
+  title.addEventListener("click", e => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+    e.preventDefault();
+    readStory(story);
+  });
   if (story.summary) card.appendChild(el("p", "", story.summary));
   const foot = card.appendChild(el("div", "foot"));
   foot.appendChild(el("span", "", story.host));
@@ -559,6 +659,94 @@ function storyCard(story, lead) {
     ask("Tell me more about this: " + story.title);
   });
   return card;
+}
+
+// A story, read on the page: the board fetches the article and gives its text.
+let reading = 0;
+
+function when(stamp) {
+  const d = new Date(stamp);
+  if (!stamp || isNaN(d)) return (stamp || "").slice(0, 30);
+  const clock = /T\d\d:\d\d/.test(stamp) ? ", " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0") : "";
+  return d.getDate() + " " + LONG_MONTHS[d.getMonth()] + " " + d.getFullYear() + clock;
+}
+
+function closeReader() {
+  reading++;
+  $("reader").hidden = true;
+}
+
+async function readStory(story) {
+  const mine = ++reading, body = $("reader-body"), foot = $("reader-foot");
+  $("reader").hidden = false;
+  body.textContent = "";
+  body.scrollTop = 0;
+  const box = body.appendChild(el("div", "in"));
+  const topic = box.appendChild(el("div", "topic"));
+  if (story.area) topic.appendChild(el("b", "", story.area + " /"));
+  topic.appendChild(el("span", "", story.topic));
+  const title = box.appendChild(el("h1", "", story.title));
+  const by = box.appendChild(el("div", "by"));
+  by.appendChild(el("span", "", story.host));
+  const text = box.appendChild(el("div", "text ghost"));
+  for (const w of [96, 100, 88, 94, 70]) text.appendChild(el("i")).style.width = w + "%";
+
+  foot.textContent = "";
+  const keep_ = foot.appendChild(el("button", "star" + (isKept(story.url) ? " on" : "")));
+  keep_.type = "button";
+  keep_.dataset.url = story.url;
+  keep_.appendChild(icon("star"));
+  keep_.appendChild(el("span", "", "Keep"));
+  keep_.addEventListener("click", () => star(story, keep_));
+  const more = foot.appendChild(el("button"));
+  more.type = "button";
+  more.appendChild(icon("arrow"));
+  more.appendChild(el("span", "", "Ask about it"));
+  more.addEventListener("click", () => {
+    if (stop) return;
+    closeReader();
+    drawer(false);
+    ask("Tell me more about this: " + story.title);
+  });
+  const site = foot.appendChild(el("a"));
+  site.href = /^https?:\/\//.test(story.url) ? story.url : "#";
+  site.target = "_blank";
+  site.rel = "noopener noreferrer";
+  site.appendChild(el("span", "", "Open the site"));
+  site.appendChild(icon("out"));
+
+  let page = {};
+  try { page = await (await api("story?url=" + encodeURIComponent(story.url))).json(); } catch (e) { page = {error: e.message}; }
+  if (mine !== reading) return;
+  text.className = "text";
+  text.textContent = "";
+  if (/^https:\/\//.test(page.url || "")) site.href = page.url;
+  if (page.title) title.textContent = page.title;
+  by.textContent = "";
+  for (const part of [page.site || story.host, when(page.date || story.date), page.author]) if (part) by.appendChild(el("span", "", part));
+  const words = (page.blocks || []).reduce((n, b) => n + b.text.split(" ").length, 0);
+  if (words > 120) by.appendChild(el("span", "", Math.max(1, Math.round(words / 220)) + " min read"));
+  if (/^https:\/\//.test(page.image || "")) {
+    const img = el("img");
+    img.referrerPolicy = "no-referrer";
+    img.loading = "lazy";
+    img.alt = "";
+    img.addEventListener("error", () => img.remove());
+    img.src = page.image;
+    body.insertBefore(img, box);
+  }
+  const lead = page.lead || story.summary;
+  if (lead) box.insertBefore(el("p", "lead-in", lead), text);
+  let list = null;
+  for (const b of page.blocks || []) {
+    if (b.text === lead) continue;
+    if (b.kind === "li") { list = list || text.appendChild(el("ul")); list.appendChild(el("li", "", b.text)); continue; }
+    list = null;
+    text.appendChild(el(b.kind === "h" ? "h2" : b.kind === "quote" ? "blockquote" : "p", "", b.text));
+  }
+  if (words < 60) text.appendChild(el("p", "note", page.error
+    ? "This page could not be read here (" + page.error + "). Open the site to read it."
+    : "The site gives little text to read here. Open the site for the whole story."));
 }
 
 function drawKept() {
@@ -1094,10 +1282,12 @@ async function watch() {
     gauge("models", "Models", s.models_ready + " of " + s.models + " ready", s.models ? 100 - 100 * s.models_ready / s.models : 100);
     if (s.facts !== undefined) gauge("facts", "Facts", String(s.facts));
     if (s.uptime !== undefined) gauge("up", "Up", span(s.uptime));
-    $("alive").className = "";
+    $("alive").className = "brand";
+    $("alive").title = "The board answers";
   } catch (e) {
     gauge("ping", "Ping", "no answer", 100);
-    $("alive").className = "off";
+    $("alive").className = "brand off";
+    $("alive").title = "The board does not answer";
   }
 }
 watch();
@@ -1159,8 +1349,11 @@ $("form").addEventListener("submit", e => {
   else if (msg.startsWith("/")) note("Unknown command. /help lists the commands.");
   else ask(msg);
 });
+$("reader-close").addEventListener("click", closeReader);
+$("reader").addEventListener("click", e => { if (e.target === $("reader")) closeReader(); });
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
+  if (!$("reader").hidden) { closeReader(); return; }
   if (stop) stop.abort(); else drawer(false);
 });
 </script>

@@ -19,12 +19,17 @@ a question needs it, and an answer is kept for 15 minutes.
 Only the search words leave the board, never the memory or the files.
 
 It listens on 127.0.0.1:8082:
+  GET /read?u=URL&t=TITLE   a news page as an article: {"url", "title", "site", "date", "author",
+                            "image", "lead", "blocks": [{"kind", "text"}]}
+  GET /news?q=WORDS     only news, in the same form, each also with "date" and "paper"
   GET /search?q=WORDS   {"query", "results": [{"source", "title", "url", "text"}], "seconds"}
   GET /health           {"ok": true}
 
 oraspi-keep starts it again when it stops or does not answer.
 """
+import email.utils
 import html
+import ipaddress
 import json
 import re
 import threading
@@ -82,7 +87,55 @@ def web(query):
 
 def news(query):
     url = "https://news.google.com/rss/search?hl=en&q=" + urllib.parse.quote(query)
-    return [{"source": "news", "title": t, "url": link, "text": date[:16]} for t, link, _, date in feed(url)[:4]]
+    return [{"source": "news", "title": t, "url": link, "text": date[:16], "date": date,
+             "paper": t.rpartition(" - ")[2] if " - " in t else ""} for t, link, _, date in feed(url)[:4]]
+
+
+def recent(date, days=10):
+    """Whether a date of a feed is from the last days. Yes when it cannot be read."""
+    try:
+        return time.time() - email.utils.parsedate_to_datetime(date).timestamp() < days * 86400
+    except (TypeError, ValueError, IndexError):
+        return True
+
+
+def headlines(query):
+    """News with the address of the paper itself and a line of text, from the
+    news search of Bing: such a story can be read on the board's own page."""
+    raw = fetch("https://www.bing.com/news/search?format=rss&q=" + urllib.parse.quote(query))
+    out = []
+    for item in ET.fromstring(raw).iter("item"):
+        get = lambda tag: plain(item.findtext(tag) or "")
+        link = (item.findtext("link") or "").strip()
+        real = urllib.parse.parse_qs(urllib.parse.urlparse(link).query).get("url", [link])[0]
+        paper = next((plain(c.text or "") for c in item if c.tag.endswith("Source")), "")
+        if get("title") and real.startswith("http") and recent(get("pubDate")):
+            out.append({"source": "news", "title": get("title"), "url": real, "text": get("description")[:400],
+                        "date": get("pubDate"), "paper": paper})
+    return out[:5]
+
+
+def newest(query):
+    """Only news on these words, the readable ones first."""
+    query = " ".join(query.split())[:200]
+    key = "news " + query.lower()
+    with kept_lock:
+        old = kept.get(key)
+        if old and time.time() - old[0] < KEEP:
+            return old[1]
+    start = time.time()
+    direct, other = beside([lambda: headlines(query), lambda: [n for n in news(query) if recent(n["date"])]])
+    results, seen = [], set()
+    for r in direct + other:
+        words = frozenset(re.findall(r"\w{4,}", r["title"].lower()))
+        if not any(len(words & s) >= 0.7 * max(1, min(len(words), len(s))) for s in seen):
+            seen.add(words)
+            results.append(r)
+    answer = {"query": query, "results": results, "seconds": round(time.time() - start, 1)}
+    if results:
+        with kept_lock:
+            kept[key] = (time.time(), answer)
+    return answer
 
 
 def wikipedia(query):
@@ -168,6 +221,136 @@ def page(found, query):
     return [{"source": "page", "title": found["title"], "url": found["url"], "text": text}] if text else []
 
 
+class Article(HTMLParser):
+    """A news page as an article: its paragraphs, headings, quotes and list
+    lines in order, and what the page says about itself in its head."""
+    SKIP = {"script", "style", "nav", "header", "footer", "form", "noscript", "svg", "aside", "button",
+            "figure", "figcaption", "iframe", "select", "label"}
+    KIND = {"p": "p", "h2": "h", "h3": "h", "h4": "h", "blockquote": "quote", "li": "li"}
+
+    def __init__(self):
+        super().__init__()
+        self.depth, self.inside, self.kind, self.now = 0, 0, "", []
+        self.all, self.article, self.meta, self.times = [], [], {}, []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "meta":
+            key = (a.get("property") or a.get("name") or a.get("itemprop") or "").lower()
+            if key and a.get("content") and key not in self.meta:
+                self.meta[key] = a["content"].strip()
+        elif tag == "time" and a.get("datetime"):
+            self.times.append(a["datetime"].strip())
+        elif tag in self.SKIP:
+            self.depth += 1
+        elif tag == "article":
+            self.inside += 1
+        elif tag in self.KIND:
+            self.cut()
+            self.kind = self.KIND[tag]
+        elif tag == "br":
+            self.now.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP:
+            self.depth = max(0, self.depth - 1)
+        elif tag == "article":
+            self.cut()
+            self.inside = max(0, self.inside - 1)
+        elif tag in self.KIND:
+            self.cut()
+
+    def handle_data(self, data):
+        if not self.depth and self.kind:
+            self.now.append(data)
+
+    def cut(self):
+        text = " ".join("".join(self.now).split())
+        kind, self.now, self.kind = self.kind, [], ""
+        # A line of a menu is short and has no full stop: a paragraph is not.
+        if len(text) < (25 if kind in ("h", "li") else 60) and not (kind == "h" and len(text) >= 8):
+            return
+        block = {"kind": kind, "text": text[:2500]}
+        self.all.append(block)
+        if self.inside:
+            self.article.append(block)
+
+
+def outside(url):
+    """Only a page on the internet is read: not this board, not the home network."""
+    part = urllib.parse.urlparse(url)
+    name = (part.hostname or "").lower()
+    if part.scheme not in ("http", "https") or not name or name == "localhost" or "." not in name:
+        return False
+    try:
+        return ipaddress.ip_address(name).is_global
+    except ValueError:
+        return not name.endswith((".local", ".lan", ".home", ".internal"))
+
+
+def read(url, title):
+    """The article behind a story. A headline of the news search links to
+    the search and not to the paper, so the page is looked up by its title."""
+    key = "read " + url
+    with kept_lock:
+        old = kept.get(key)
+    if old and time.time() - old[0] < KEEP:
+        return old[1]
+    real = url
+    if urllib.parse.urlparse(url).hostname in ("news.google.com", "www.google.com"):
+        head, _, paper = title.rpartition(" - ")
+        want = set(re.findall(r"\w{3,}", (head or title).lower()))
+        best = (0, "")
+        # First the news search that gives the address of the paper, then the web search.
+        for look in (lambda: headlines(head or title), lambda: web('"%s" %s' % (head or title, paper))):
+            try:
+                for found in look():
+                    share = len(want & set(re.findall(r"\w{3,}", found["title"].lower()))) / (len(want) or 1)
+                    if share > best[0]:
+                        best = (share, found["url"])
+            except Exception:
+                pass
+            if best[0] >= 0.7:
+                break
+        if best[0] < 0.7:
+            return {"error": "the page of this story was not found"}
+        real = best[1]
+    if not outside(real):
+        return {"error": "not a page on the internet"}
+    req = urllib.request.Request(real, headers={"User-Agent": AGENT, "Accept-Language": "en,*;q=0.5"})
+    with urllib.request.urlopen(req, timeout=WAIT + 2) as res:
+        if not outside(res.geturl()) or "html" not in res.headers.get("Content-Type", "html"):
+            return {"error": "not a page that can be read"}
+        real = res.geturl()
+        raw = res.read(1500000).decode(res.headers.get_content_charset() or "utf-8", "replace")
+    page_ = Article()
+    page_.feed(raw)
+    page_.cut()
+    m = page_.meta
+    blocks = page_.article if sum(len(b["text"]) for b in page_.article) >= 600 else page_.all
+    out, size = [], 0
+    for b in blocks:
+        if size > 14000 or (out and out[-1]["text"] == b["text"]):
+            continue
+        out.append(b)
+        size += len(b["text"])
+    stamp = re.search(r'"datePublished"\s*:\s*"([^"]+)"', raw)
+    image = urllib.parse.urljoin(real, m.get("og:image", "")) if m.get("og:image") else ""
+    found = re.search(r"<title[^>]*>(.*?)</title>", raw, re.S | re.I)
+    answer = {"url": real,
+              "title": plain(m.get("og:title") or (found.group(1) if found else "") or title)[:200],
+              "site": plain(m.get("og:site_name", ""))[:60] or (urllib.parse.urlparse(real).hostname or "").removeprefix("www."),
+              "date": (m.get("article:published_time") or m.get("datepublished") or m.get("date")
+                       or (stamp.group(1) if stamp else "") or (page_.times[0] if page_.times else ""))[:40],
+              "author": plain(m.get("author", ""))[:80] if not m.get("author", "").startswith("http") else "",
+              "image": image if image.startswith("https://") else "",
+              "lead": plain(m.get("og:description") or m.get("description", ""))[:500],
+              "blocks": out}
+    with kept_lock:
+        kept[key] = (time.time(), answer)
+    return answer
+
+
 def beside(jobs):
     """Run functions at the same time. Returns their results in order; an
     empty list for one that failed or was too slow."""
@@ -229,6 +412,14 @@ class Handler(BaseHTTPRequestHandler):
             code, body = 200, {"ok": True}
         elif url.path == "/search" and query:
             code, body = 200, search(query)
+        elif url.path == "/news" and query:
+            code, body = 200, newest(query)
+        elif url.path == "/read":
+            asked = urllib.parse.parse_qs(url.query)
+            try:
+                code, body = 200, read(asked.get("u", [""])[0], asked.get("t", [""])[0])
+            except Exception:
+                code, body = 200, {"error": "the page did not answer"}
         else:
             code, body = 404, {"error": "not found"}
         data = json.dumps(body).encode()
