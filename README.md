@@ -97,7 +97,7 @@ ssh root@192.168.1.23
   itself is not stored in the image, the layer or the build logs.
 - wpa_supplicant is built without D-Bus, WPS, P2P, access point mode and
   Hotspot 2.0, so less code faces the network.
-- debugfs is off (`debugfs=off`), so kernel internals are not exposed.
+- debugfs is not mounted, so kernel internals are not exposed.
 - The boot partition is read-only, so a power cut does not leave it dirty.
 - All upstream sources are pinned by commit, and every download is checked
   against its checksum.
@@ -114,8 +114,8 @@ layers/meta-oraspi/       this project's Yocto layer
   files/wic/oraspi.wks        SD card layout: boot and root partitions
   recipes-core/images/        oraspi-image: the full package list
   recipes-connectivity/       oraspi-config (Wi-Fi, SSH key), oraspi-network
-  recipes-*/ (*.bbappend)     changes to busybox, dropbear, wpa_supplicant,
-                              curl, config.txt and the kernel config
+  recipes-*/ (*.bbappend)     changes to busybox, the boot scripts, dropbear,
+                              wpa_supplicant, curl, config.txt and the kernel
 scripts/flash.sh          write the image to an SD card (Linux, host)
 .env.example              settings template
 ```

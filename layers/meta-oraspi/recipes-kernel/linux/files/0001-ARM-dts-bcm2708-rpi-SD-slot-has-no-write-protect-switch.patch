@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: oraspi <oraspi@localhost>
+Subject: [PATCH] ARM: dts: bcm2708-rpi: SD slot has no write-protect switch
+
+The SD card slot of the Raspberry Pi has no write-protect line. Without
+"disable-wp" the kernel logs "host does not support reading read-only
+switch, assuming write-enable" at every boot.
+
+Upstream-Status: Pending
+---
+ arch/arm/boot/dts/broadcom/bcm2708-rpi.dtsi | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/arm/boot/dts/broadcom/bcm2708-rpi.dtsi b/arch/arm/boot/dts/broadcom/bcm2708-rpi.dtsi
+--- a/arch/arm/boot/dts/broadcom/bcm2708-rpi.dtsi
++++ b/arch/arm/boot/dts/broadcom/bcm2708-rpi.dtsi
+@@ -50,6 +50,7 @@
+ &sdhost {
+ 	pinctrl-names = "default";
+ 	pinctrl-0 = <&sdhost_gpio48>;
++	disable-wp;
+ 	status = "okay";
+ };
+ 

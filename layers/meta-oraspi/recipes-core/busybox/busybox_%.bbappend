@@ -14,3 +14,7 @@ do_install:append() {
         -e 's# \*/etc/mdev/usb.sh$##' ${D}${sysconfdir}/mdev.conf
     rm -r ${D}${sysconfdir}/mdev
 }
+
+# init: no "init started" and "starting pid" lines on the console. Errors from
+# init still go to the console.
+SRC_URI += "file://init-quiet.cfg"
