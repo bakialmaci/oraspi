@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""oraspi-osint: looks things up on the internet for the assistant.
+
+The assistant asks it when a question needs facts that are new or local. It
+asks several open sources at the same time, reads the three best pages, and
+gives back short pieces of text with their addresses. The assistant passes
+them to the language model, which writes the answer. This costs a tenth of
+the tokens of the search tool of a model service, and it works with every
+model.
+
+Sources, all without an account or a key. The feeds and the APIs are made
+for programs. The DuckDuckGo page is made for people: it is asked only when
+a question needs it, and an answer is kept for 15 minutes.
+  DuckDuckGo      web results, from its light page
+  Google News     news as an RSS feed
+  Wikipedia       the search of its API, with the start of each article
+  OpenStreetMap   Nominatim, for places and addresses
+
+Only the search words leave the board, never the memory or the files.
+
+It listens on 127.0.0.1:8082:
+  GET /search?q=WORDS   {"query", "results": [{"source", "title", "url", "text"}], "seconds"}
+  GET /health           {"ok": true}
+
+oraspi-keep starts it again when it stops or does not answer.
+"""
+import html
+import json
+import re
+import threading
+import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from html.parser import HTMLParser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+AGENT = "oraspi-assistant/1.0"
+WAIT = 4            # seconds for one source
+DEADLINE = 8        # seconds for a whole search
+MOST = 6500         # characters of text in one answer
+PAGE = 1800         # characters read from one page
+KEEP = 900          # seconds an answer is kept
+
+kept = {}
+kept_lock = threading.Lock()
+
+
+def fetch(url, most=400000):
+    req = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept-Language": "en,*;q=0.5"})
+    with urllib.request.urlopen(req, timeout=WAIT) as res:
+        return res.read(most)
+
+
+def plain(text):
+    """Text without tags, entities and runs of spaces."""
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", text or "")).split())
+
+
+def feed(url):
+    """The items of an RSS feed as (title, link, description, date)."""
+    out = []
+    for item in ET.fromstring(fetch(url)).iter("item"):
+        get = lambda tag: plain(item.findtext(tag) or "")
+        out.append((get("title"), (item.findtext("link") or "").strip(), get("description"), get("pubDate")))
+    return out
+
+
+def web(query):
+    """Web results from the light page of DuckDuckGo."""
+    raw = fetch("https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote(query)).decode("utf-8", "replace")
+    out = []
+    for link, title, text in re.findall(
+            r"""<a rel="nofollow" href="([^"]+)" class=['"]result-link['"]>(.*?)</a>"""
+            r""".*?class=['"]result-snippet['"]>(.*?)</td>""", raw, re.S)[:6]:
+        # The link goes through a redirect that holds the real address.
+        real = urllib.parse.parse_qs(urllib.parse.urlparse(html.unescape(link)).query).get("uddg", [link])[0]
+        if real.startswith("http") and "duckduckgo.com/y.js" not in real:
+            out.append({"source": "web", "title": plain(title), "url": real, "text": plain(text)})
+    return out
+
+
+def news(query):
+    url = "https://news.google.com/rss/search?hl=en&q=" + urllib.parse.quote(query)
+    return [{"source": "news", "title": t, "url": link, "text": date[:16]} for t, link, _, date in feed(url)[:4]]
+
+
+def wikipedia(query):
+    url = ("https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrlimit=2&prop=extracts"
+           "&exintro=1&explaintext=1&exchars=700&format=json&gsrsearch=" + urllib.parse.quote(query))
+    pages = json.loads(fetch(url)).get("query", {}).get("pages", {}).values()
+    return [{"source": "wikipedia", "title": p["title"], "text": plain(p.get("extract")),
+             "url": "https://en.wikipedia.org/wiki/" + urllib.parse.quote(p["title"].replace(" ", "_"))}
+            for p in sorted(pages, key=lambda p: p.get("index", 9))]
+
+
+def place(query):
+    url = ("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=" + urllib.parse.quote(query))
+    return [{"source": "map", "title": p.get("name") or query, "text": "%s (%s)" % (p["display_name"], p.get("type", "")),
+             "url": "https://www.openstreetmap.org/%s/%s" % (p.get("osm_type", "node"), p.get("osm_id", ""))}
+            for p in json.loads(fetch(url))]
+
+
+class Text(HTMLParser):
+    """The text of a web page in blocks, without scripts, menus and forms.
+    A row of a table is one block: results and timetables are in tables."""
+    SKIP = {"script", "style", "nav", "header", "footer", "form", "noscript", "svg", "aside", "button"}
+    BLOCK = {"p", "div", "li", "h1", "h2", "h3", "h4", "br", "section", "article", "tr", "table", "ul", "ol"}
+
+    def __init__(self):
+        super().__init__()
+        self.depth, self.row, self.now, self.blocks = 0, 0, [], []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP:
+            self.depth += 1
+        elif tag == "tr":
+            self.cut()
+            self.row += 1
+        elif tag in ("td", "th"):
+            self.now.append(" | ")
+        elif tag in self.BLOCK and not self.row:
+            self.cut()
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP:
+            self.depth = max(0, self.depth - 1)
+        elif tag == "tr":
+            self.row = max(0, self.row - 1)
+            self.cut()
+        elif tag in self.BLOCK and not self.row:
+            self.cut()
+
+    def handle_data(self, data):
+        if not self.depth:
+            self.now.append(data)
+
+    def cut(self):
+        block = " ".join("".join(self.now).split()).strip("| ")
+        self.now = []
+        if len(block) >= 12 and (not self.blocks or block != self.blocks[-1]):
+            self.blocks.append(block[:400])
+
+
+def page(found, query):
+    """The part of a found page that holds most of the search words: the
+    best run of blocks, about PAGE characters long."""
+    raw = fetch(found["url"], 600000).decode("utf-8", "replace")
+    reader = Text()
+    reader.feed(raw)
+    reader.cut()
+    asked = set(re.findall(r"\w{3,}", query.lower()))
+    blocks = reader.blocks
+    hits = [len(asked & set(re.findall(r"\w{3,}", b.lower()))) + (0.5 if re.search(r"\d", b) else 0) for b in blocks]
+    best, start, end, size, total = -1, 0, 0, 0, 0
+    at = 0
+    # A window over the blocks that slides along the page.
+    for end in range(len(blocks)):
+        size += len(blocks[end])
+        total += hits[end]
+        while size > PAGE and at < end:
+            size -= len(blocks[at])
+            total -= hits[at]
+            at += 1
+        if total > best:
+            best, start, stop = total, at, end + 1
+    text = "\n".join(blocks[start:stop]) if best >= 1 else ""
+    return [{"source": "page", "title": found["title"], "url": found["url"], "text": text}] if text else []
+
+
+def beside(jobs):
+    """Run functions at the same time. Returns their results in order; an
+    empty list for one that failed or was too slow."""
+    out = [[] for _ in jobs]
+
+    def run(n, job):
+        try:
+            out[n] = job()
+        except Exception:
+            pass
+
+    threads = [threading.Thread(target=run, args=(n, job), daemon=True) for n, job in enumerate(jobs)]
+    for t in threads:
+        t.start()
+    end = time.time() + WAIT + 1
+    for t in threads:
+        t.join(max(0, end - time.time()))
+    return [list(o) for o in out]
+
+
+def search(query):
+    query = " ".join(query.split())[:200]
+    with kept_lock:
+        old = kept.get(query.lower())
+        if old and time.time() - old[0] < KEEP:
+            return old[1]
+    start = time.time()
+    found, wiki, new, where = beside([lambda: web(query), lambda: wikipedia(query), lambda: news(query),
+                                    lambda: place(query)])
+    pages = []
+    if found and time.time() - start < DEADLINE - WAIT:
+        pages = sum(beside([lambda f=f: page(f, query) for f in found[:3]]), [])
+    results, size = [], 0
+    for r in pages + found + where + wiki + new:
+        r["text"] = r["text"][:PAGE]
+        size += len(r["text"]) + len(r["title"])
+        if size > MOST:
+            break
+        results.append(r)
+    answer = {"query": query, "results": results, "seconds": round(time.time() - start, 1)}
+    if results:
+        with kept_lock:
+            kept[query.lower()] = (time.time(), answer)
+            for old in sorted(kept, key=lambda k: kept[k][0])[:-50]:
+                del kept[old]
+    return answer
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        url = urllib.parse.urlparse(self.path)
+        query = urllib.parse.parse_qs(url.query).get("q", [""])[0].strip()
+        if url.path == "/health":
+            code, body = 200, {"ok": True}
+        elif url.path == "/search" and query:
+            code, body = 200, search(query)
+        else:
+            code, body = 404, {"error": "not found"}
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def handle_error(self, request, client_address):
+        pass
+
+
+if __name__ == "__main__":
+    Server(("127.0.0.1", 8082), Handler).serve_forever()

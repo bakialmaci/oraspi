@@ -443,6 +443,8 @@ def main():
                     die("the connection to the board closed")
                 continue
             history.append({"role": "assistant", "content": answer})
+            if not t:
+                print(dim(f"  {time.time() - start:.1f} s"))
             if t:
                 print(dim(f"  {t.get('predicted_n', 0)} tokens, "
                           f"{t.get('predicted_per_second', 0):.1f} tokens/s, "

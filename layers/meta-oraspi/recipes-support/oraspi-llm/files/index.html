@@ -18,6 +18,18 @@
   input:focus { outline: 1px solid #5fd7ff; }
   button { background: #1a2026; color: inherit; font: inherit; border: 1px solid #2a323b;
            border-radius: 4px; padding: 8px 14px; cursor: pointer; }
+  #panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(760px, 100%); box-sizing: border-box;
+           background: #151b21; border-left: 1px solid #2a323b; padding: 14px 16px; overflow-y: auto; }
+  #panel[hidden] { display: none; }
+  #panel h2 { font-size: 15px; margin: 0 0 4px; }
+  #panel summary { font-size: 13px; margin: 12px 0 4px; color: #5fd7ff; text-transform: uppercase; cursor: pointer; }
+  #panel .row { display: flex; gap: 6px; margin: 4px 0; }
+  #panel .row input { padding: 5px 8px; min-width: 0; }
+  #panel select, #panel .row button { background: #1a2026; color: inherit; font: inherit; border: 1px solid #2a323b;
+           border-radius: 4px; padding: 5px 6px; }
+  #panel select { max-width: 110px; }
+  #panel .row input:first-child { flex: 1; }
+  #close { float: right; padding: 4px 10px; }
 </style>
 </head>
 <body>
@@ -25,9 +37,21 @@
   Type a message and press Enter. /help lists the commands, Esc stops an answer.
   It remembers what you tell it about yourself. /memory shows what it knows.</span>
 </div>
+<div id="panel" hidden>
+  <button id="close" type="button">Close</button>
+  <h2>What I know about you</h2>
+  <div class="dim">Add your own notes: accounts, addresses, anything. Change a line and press Enter to keep it.</div>
+  <div class="row">
+    <input id="new-text" autocomplete="off" placeholder="A new note about you">
+    <select id="new-group"></select>
+    <button id="new-add" type="button">Add</button>
+  </div>
+  <div id="facts"></div>
+</div>
 <form id="form">
   <input id="text" autocomplete="off" autofocus placeholder="Message">
   <button id="send">Send</button>
+  <button id="know" type="button" title="See and change what the assistant knows about you">Memory</button>
   <button id="pick" type="button" title="Give the assistant a file of yours: text or PDF">Files</button>
   <input id="files" type="file" multiple hidden accept=".pdf,.txt,.md,.markdown,.rst,.org,.csv,.log,text/*">
 </form>
@@ -105,9 +129,11 @@ async function ask(msg) {
   if (answer) turns.push({role: "assistant", content: answer}); else turns.pop();
   for (const fact of memorized) add("dim", "\n  memorized: " + fact);
   if (sources) add("dim", "\n  from: " + sources.join(", "));
+  const took = ((Date.now() - start) / 1000).toFixed(1) + " s\n";
+  if (!timings) add("dim", "\n  " + took);
   if (timings) {
     add("dim", "\n  " + timings.predicted_n + " tokens, " + timings.predicted_per_second.toFixed(1) +
-        " tokens/s, " + ((Date.now() - start) / 1000).toFixed(1) + " s\n");
+        " tokens/s, " + took);
     // Keep the conversation inside the model's context: drop the oldest turns.
     if ((timings.prompt_n || 0) + (timings.cache_n || 0) + timings.predicted_n > 2700 && turns.length > 2) {
       turns = turns.slice(Math.floor(turns.length / 4) * 2);
@@ -168,6 +194,92 @@ async function files(forget) {
     add("dim", "\n  error: " + e.message + "\n");
   }
 }
+
+// The panel: what the assistant knows, by group. Each line can be changed,
+// moved to another group or removed, and new notes can be added.
+const panel = document.getElementById("panel"), list = document.getElementById("facts");
+const NEW = "new group...";
+
+// A list of groups to choose from. "new group..." turns it into a field for
+// a name. pick(name) is called with the choice.
+function choice(groups, now, pick) {
+  const s = document.createElement("select");
+  for (const g of groups.concat(NEW)) s.add(new Option(g, g, false, g === now));
+  s.addEventListener("change", () => {
+    if (s.value !== NEW) return pick(s.value);
+    const name = document.createElement("input");
+    name.placeholder = "group name";
+    name.style.maxWidth = "110px";
+    name.addEventListener("keydown", e => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      const to = name.value.trim().toLowerCase();
+      if (/^[a-z0-9][a-z0-9 -]{0,19}$/.test(to)) pick(to);
+    });
+    s.replaceWith(name);
+    name.focus();
+  });
+  return s;
+}
+
+async function change(body) {
+  try {
+    await api("memory", body);
+  } catch (e) {
+    add("dim", "\n  error: " + e.message + "\n");
+  }
+  show();
+}
+
+let target = "other";
+const open = new Set(["me"]);
+
+async function show() {
+  const got = await (await api("memory")).json();
+  if (!got.groups.includes(target)) got.groups.push(target);
+  const fresh = choice(got.groups, target, to => { target = to; document.getElementById("new-text").focus(); });
+  fresh.id = "new-group";
+  document.getElementById("new-group").replaceWith(fresh);
+  list.textContent = "";
+  for (const g of got.groups) {
+    const mine = got.facts.filter(f => f.group === g);
+    if (!mine.length) continue;
+    // One part that opens and closes for each group. It stays as it was.
+    const part = list.appendChild(document.createElement("details"));
+    part.open = open.has(g);
+    part.addEventListener("toggle", () => { if (part.open) open.add(g); else open.delete(g); });
+    part.appendChild(document.createElement("summary")).textContent = g + " (" + mine.length + ")";
+    for (const f of mine) {
+      const row = part.appendChild(document.createElement("div"));
+      row.className = "row";
+      const text = row.appendChild(document.createElement("input"));
+      text.value = f.text;
+      text.addEventListener("keydown", e => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        if (text.value.trim() && text.value !== f.text) change({edit: f.id, text: text.value});
+      });
+      row.appendChild(choice(got.groups, g, to => change({edit: f.id, group: to})));
+      const gone = row.appendChild(document.createElement("button"));
+      gone.type = "button";
+      gone.textContent = "Remove";
+      gone.addEventListener("click", () => change({forget: f.id}));
+    }
+  }
+  if (!got.facts.length) list.textContent = "Nothing yet.";
+}
+
+function addNote() {
+  const text = document.getElementById("new-text");
+  if (!text.value.trim()) return;
+  change({add: text.value, group: target});
+  text.value = "";
+}
+
+document.getElementById("know").addEventListener("click", () => { panel.hidden = !panel.hidden; if (!panel.hidden) show(); });
+document.getElementById("close").addEventListener("click", () => { panel.hidden = true; });
+document.getElementById("new-add").addEventListener("click", addNote);
+document.getElementById("new-text").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addNote(); } });
 
 const picker = document.getElementById("files");
 document.getElementById("pick").addEventListener("click", () => picker.click());

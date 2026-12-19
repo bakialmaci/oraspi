@@ -16,6 +16,11 @@
 #
 #   status                          show the model, the server and the memory
 #   lan on|off                      open or close the assistant to the local network
+#   provider list | add NAME URL [MODEL [ROUTER [TOOL]]] | set NAME MODEL [ROUTER [TOOL]]
+#            | models NAME | remove NAME
+#                                   more services beside the first one. A service
+#                                   that has no requests left rests, and the next
+#                                   one is asked. "main" is the first service.
 #   remote URL MODEL [TOOL [ROUTER]] | off
 #                                   use a bigger model on the internet for messages
 #                                   that are not about the owner. TOOL is a tool
@@ -92,7 +97,8 @@ cmd_status() {
     else
         echo "Model: none (send one with scripts/model.sh)"
     fi
-    pid=$(cat /run/oraspi-llm.pid 2> /dev/null || true)
+    # The pid file holds oraspi-keep, which runs the server.
+    pid=$(pidof llama-server 2> /dev/null | awk '{ print $1 }')
     if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; then
         mib=$(awk '/^VmRSS:/ { print int($2 / 1024) }' /proc/"$pid"/status)
         if curl -fsS -m 2 http://127.0.0.1:8081/health > /dev/null 2>&1; then
@@ -110,8 +116,15 @@ cmd_status() {
         n=$(grep -c '"id"' $DATA/brain/memory.json 2> /dev/null || true)
         files=$(grep -c '"sha"' $DATA/brain/docs.json 2> /dev/null || true)
         echo "Memory: ${n:-0} facts about the owner, ${files:-0} files"
+        if curl -fs -m 2 -o /dev/null http://127.0.0.1:8082/health; then
+            echo "Web search: ready (oraspi-osint)"
+        else
+            echo "Web search: not ready, it is started again within a minute"
+        fi
         if [ -f $DATA/brain/remote ]; then
             echo "Remote model: $(sed -n 's/^MODEL=//p' $DATA/brain/remote), for messages that are not about the owner"
+            more=$(ls $DATA/brain/remote.d 2> /dev/null | tr '\n' ' ')
+            [ -z "$more" ] || echo "More services: $more(oraspi-llm provider list)"
             if [ -f $DATA/brain/share ]; then
                 echo "Shared with it: the facts of the memory that fit a question"
             else
@@ -216,6 +229,94 @@ cmd_remote() {
     echo "Remote model: $2. The files are never sent to it, and the memory only after: oraspi-llm share on"
 }
 
+# The file of a service: "main" is the one of "oraspi-llm remote".
+service_file() {
+    case "$1" in
+    main) echo $DATA/brain/remote ;;
+    *[!a-z0-9-]* | "" | -*) die "a service name has small letters, digits and -" ;;
+    *) echo $DATA/brain/remote.d/"$1" ;;
+    esac
+}
+
+read_key() {
+    printf 'API key (not shown): ' >&2
+    stty -echo 2> /dev/null || true
+    IFS= read -r key || true
+    stty echo 2> /dev/null || true
+    echo >&2
+    [ -n "$key" ] || die "no key given"
+}
+
+# Write the file of a service. The key is passed in the variable key.
+write_service() {
+    (umask 077 && printf 'URL=%s\nMODEL=%s\nKEY=%s\nTOOLS=%s\nROUTER=%s\n' "$2" "$3" "$key" "$5" "$4" > "$1.new")
+    chown llm:llm "$1.new"
+    mv "$1.new" "$1"
+    sync
+}
+
+# More services beside the first one. When a service has no requests left,
+# the next one is asked, so the assistant keeps a model to ask.
+cmd_provider() {
+    [ -d $DATA/brain ] || die "the assistant is not running"
+    usage="usage: oraspi-llm provider list | add NAME URL [MODEL [ROUTER [TOOL]]] | set NAME MODEL [ROUTER [TOOL]] | models NAME | remove NAME"
+    sub=${1:-}
+    [ $# -eq 0 ] || shift
+    case "$sub" in
+    list)
+        for f in $DATA/brain/remote $DATA/brain/remote.d/*; do
+            [ -f "$f" ] || continue
+            name=$(basename "$f")
+            [ "$f" = $DATA/brain/remote ] && name=main
+            echo "$name: $(sed -n 's/^URL=//p' "$f")"
+            echo "  answers: $(sed -n 's/^MODEL=//p' "$f")"
+            echo "  sorting: $(sed -n 's/^ROUTER=//p' "$f")"
+        done
+        ;;
+    add)
+        [ $# -ge 2 ] && [ $# -le 5 ] || die "$usage"
+        [ "$1" != main ] || die "the first service is set with: oraspi-llm remote"
+        file=$(service_file "$1")
+        case "$2" in
+        https://*) ;;
+        *) die "the URL must start with https://" ;;
+        esac
+        read_key
+        mkdir -p $DATA/brain/remote.d
+        chown llm:llm $DATA/brain/remote.d
+        chmod 700 $DATA/brain/remote.d
+        write_service "$file" "$2" "${3:-}" "${4:-}" "${5:-}"
+        echo "Service $1 is kept. See its models with: oraspi-llm provider models $1"
+        ;;
+    set)
+        [ $# -ge 2 ] && [ $# -le 4 ] || die "$usage"
+        file=$(service_file "$1")
+        [ -f "$file" ] || die "no service with the name $1"
+        key=$(sed -n 's/^KEY=//p' "$file")
+        write_service "$file" "$(sed -n 's/^URL=//p' "$file")" "$2" "${3:-}" "${4:-}"
+        echo "Service $1: answers from $2, sorting by ${3:-the same}."
+        ;;
+    models)
+        [ $# -eq 1 ] || die "$usage"
+        file=$(service_file "$1")
+        [ -f "$file" ] || die "no service with the name $1"
+        # The key goes to curl on standard input, not on its command line.
+        printf 'header = "Authorization: Bearer %s"\n' "$(sed -n 's/^KEY=//p' "$file")" |
+            curl -fsS -m 20 -A oraspi-assistant/1.0 -K - "$(sed -n 's/^URL=//p' "$file" | sed 's|/$||')/models" |
+            tr '{,' '\n\n' | sed -n 's/.*"id": *"\([^"]*\)".*/\1/p' | sort -u
+        ;;
+    remove)
+        [ $# -eq 1 ] || die "$usage"
+        file=$(service_file "$1")
+        [ -f "$file" ] || die "no service with the name $1"
+        rm -f "$file"
+        sync
+        echo "Service $1 is removed."
+        ;;
+    *) die "$usage" ;;
+    esac
+}
+
 cmd_share() {
     [ -d $DATA/brain ] || die "the assistant is not running"
     case "${1:-}" in
@@ -237,6 +338,7 @@ cmd=${1:-}
 case "$cmd" in
 status) cmd_status ;;
 remote) cmd_remote "$@" ;;
+provider) cmd_provider "$@" ;;
 share) cmd_share "$@" ;;
 lan)
     trap cleanup EXIT
@@ -250,7 +352,7 @@ install)
     cmd_install "$@"
     ;;
 *)
-    echo "Usage: oraspi-llm status|lan on|off|remote URL MODEL [TOOL [ROUTER]]|share on|off|install SHA256 [NAME]|mount" >&2
+    echo "Usage: oraspi-llm status|lan on|off|remote URL MODEL [TOOL [ROUTER]]|provider ...|share on|off|install SHA256 [NAME]|mount" >&2
     exit 2
     ;;
 esac

@@ -38,7 +38,9 @@ model on the board when that one found nothing or did not answer.
                     it. Events of its own: {"memorized": [FACT...]} before
                     or after the answer, {"sources": [...]} before it
   GET  /memory      the facts
-  POST /memory      {"add": TEXT} or {"forget": ID}
+  POST /memory      {"add": TEXT, "group": GROUP}, {"forget": ID} or
+                    {"edit": ID, "text": TEXT, "group": GROUP}
+  GET  /limits      the remote models that rest, and for how many seconds
   GET  /docs        the files
   POST /docs        {"name": NAME, "text": TEXT}, {"forget": NAME} or
                     {"keep": [NAME...], "under": PREFIX}
@@ -75,6 +77,9 @@ FILES = DIR + "/files"
 MAX_UPLOAD = 20000000
 MAX_READ = 300
 study_wake = threading.Event()
+OSINT = "http://127.0.0.1:8082/search?q="
+# When the last chat message came. Reading files waits for the chat.
+chat_at = [0.0]
 ANSWERS = "internet/answers"
 MAX_ANSWERS = 300
 REMOTE = DIR + "/remote"
@@ -152,7 +157,8 @@ COMMON = set("""a about after all also am an and any are as at be because been b
 do does for from had has have he her him his how i if in into is it its just know like me more most my no
 not of on one or our out over she so some than that the their them then there these they this to up us
 was we were what when where which who why will with would you your tell please give show list
-time times day today now""".split())
+time times day today now very much really go going get got want need thing things lot too also here
+yes ok okay well good nice""".split())
 
 
 def stem(word):
@@ -193,6 +199,12 @@ def pieces(text):
             flush()
     flush()
     return out
+
+
+def group_name(value):
+    """A group as the owner wrote it: a fixed one or a new one. Else None."""
+    name = " ".join(value.lower().split()) if isinstance(value, str) else ""
+    return name if re.fullmatch(r"[a-z0-9][a-z0-9 -]{0,19}", name) else None
 
 
 def stored(name):
@@ -330,15 +342,20 @@ class Docs:
             weight = {t: math.log(1 + (total - len(self.index.get(t, ())) + 0.5) / (len(self.index.get(t, ())) + 0.5))
                       for t in asked}
             score, part = collections.defaultdict(float), collections.defaultdict(float)
+            hits = collections.defaultdict(int)
             for term in asked:
                 for i, n in self.index.get(term, ()):
                     if not answers and self.items[i][0] == ANSWERS:
                         continue
+                    hits[i] += term in own
                     score[i] += weight[term] * n * 2.2 / (n + 1.2 * (0.25 + 0.75 * self.counts[i] / self.mean))
                     part[i] += weight[term]
             best = sorted(score, key=score.get, reverse=True)[:most]
+            # One shared word is chance. A piece must hold two of the
+            # question's own words, or its only one.
             need = sum(weight[t] for t in own) / 2
-            return [self.items[i] for i in best if part[i] >= need and score[i] >= 0.6 * score[best[0]]]
+            return [self.items[i] for i in best if part[i] >= need and hits[i] >= min(2, len(own))
+                    and score[i] >= 0.6 * score[best[0]]]
 
 
 docs = Docs()
@@ -351,11 +368,12 @@ FROM_FILES = ("These lines are from the user's own files. They are about the use
 
 REMOTE_SYSTEM = ("You are a helpful assistant in a text terminal. Answer clearly and briefly: a few sentences, "
                  "or a short list when it helps. Plain text only: no markdown, no emoji, no source marks. "
-                 "Search the web when a fact may have changed or you are not sure.%s")
+                 "When you can search the web, do it for facts that may have changed. When you cannot and "
+                 "you are not sure of a fact, say so.%s")
 ROUTE = ("You sort messages for the personal assistant of one person, the user. You get the message "
          "and, to understand what it points at, the turns before it. Reply with JSON only: "
          '{"personal": true or false, "group": "..", "keywords": [..], '
-         '"facts": [{"group": "..", "about": "..", "fact": ".."}], "topic": ".."}. '
+         '"facts": [{"group": "..", "about": "..", "fact": ".."}], "topic": "..", "search": ".."}. '
          "personal is true when the message tells something about the user, or when answering it needs "
          "facts that only the user could have given (their name, age, family, job, home, plans, things "
          "they own, their own documents). It is false for general knowledge, advice and small talk. "
@@ -370,13 +388,17 @@ ROUTE = ("You sort messages for the personal assistant of one person, the user. 
          "Take facts from the message only, not from the turns before it. The one exception: when the "
          "message asks to keep or remember what was said before ('save this'), take the facts from the "
          "user's turn before it. Miss nothing, but a passing mood, a guess and the question itself are "
-         "not facts, and nothing the assistant said is one. fact is one short English sentence that "
+         "not facts: a question about the world ('write me the fixtures', 'what is the news') says "
+         "nothing about the user and gives an empty list, and nothing the assistant said is one. fact is one short English sentence that "
          "starts with 'The user' and stays true later: 'The user is 30 years old', not 'The user turned "
          "30 last week'. Each fact has its own group from the same list. about names the one thing the "
          "fact is about in one to three lower case words, such as name, age, home city, job, dog name, "
          "wife job, likes jazz: a later fact with the same about replaces this one. topic: the subject "
          "of the message in one or two lower case words, such as cooking or football. An empty string "
-         "for small talk.")
+         "for small talk. search is the words to type into a web search engine, and only when a good answer "
+         "needs facts from the web that may be new or local: a place, opening hours, a price, news, an "
+         "event, a living person. Write whole names in it, also ones from the messages before. An empty "
+         "string for what a model knows by itself, for chat, and for anything about the user.")
 MARK = re.compile("\u3010[^\u3011]*\u3011")
 
 # Answers that came from the internet, by their hash. Only these turns of a
@@ -388,47 +410,91 @@ public = collections.OrderedDict()
 # A free service gives each model a number of requests a day. A model that
 # refused for that reason rests, and the next one in the list is asked.
 resting = {}
+# How often each model answered since the start.
+asked = {}
+# The last refusals of the service, to see why the board answered itself.
+refused = []
 
 
 def models(conf, first, then):
-    """The models of two settings, each a list with commas, without doubles."""
-    names = [m.strip() for m in (conf.get(first, "") + "," + conf.get(then, "")).split(",") if m.strip()]
-    return sorted(set(names), key=names.index)
+    """Whom to ask, in order: the models of setting `first` of every
+    service, then those of setting `then`. Each is (service, model)."""
+    out = []
+    for key in (first, then):
+        for service in conf:
+            for name in service.get(key, "").split(","):
+                if name.strip() and (service, name.strip()) not in out:
+                    out.append((service, name.strip()))
+    return out
 
 
-def remote_call(conf, body, timeout, names):
-    """Ask the first model of names that answers. The answer has its name
-    as .model."""
+def remote_call(conf, body, timeout, targets, tools=False):
+    """Ask the first of targets that answers. The answer has the name of
+    its model as .model. A service counts the use of each model apart: one
+    that refuses rests, and the next one is asked. When all of them rest
+    and one is free again soon (a limit for each minute), wait for it, 30
+    seconds in all: that is quicker and better than the model on the board.
+    tools: give the model the tools of its service, when it has some."""
     failed = OSError("no model can be asked now")
-    for name in names:
-        if resting.get(name, 0) > time.time():
-            continue
-        ask = dict(body, model=name)
-        while True:
-            req = urllib.request.Request(conf["URL"].rstrip("/") + "/chat/completions", json.dumps(ask).encode(), {
-                "Content-Type": "application/json", "Authorization": "Bearer " + conf["KEY"],
-                "User-Agent": "oraspi-assistant/1.0"})
-            try:
-                res = urllib.request.urlopen(req, timeout=timeout)
-                res.model = name
-                return res
-            except urllib.error.HTTPError as e:
-                failed = e
-                # Not every model has the tools of the service.
-                if e.code == 400 and "tools" in ask:
-                    del ask["tools"]
-                    continue
-                if e.code == 429:
-                    wait = e.headers.get("retry-after", "")
-                    resting[name] = time.time() + min(float(wait) if wait.replace(".", "").isdigit() else 60, 3600)
-                break
+    waited = 0
+    labels = [service["NAME"] + ":" + name for service, name in targets]
+    while True:
+        for (service, name), label in zip(targets, labels):
+            if resting.get(label, 0) > time.time():
+                continue
+            ask = dict(body, model=name)
+            if tools and service.get("TOOLS"):
+                ask["tools"] = [{"type": t} for t in service["TOOLS"].split(",")]
+            # These models think before they write, and the thinking counts
+            # as answer tokens: a long thought leaves no answer.
+            if "gpt-oss" in name:
+                ask["reasoning_effort"] = "low"
+            while True:
+                req = urllib.request.Request(service["URL"].rstrip("/") + "/chat/completions",
+                                             json.dumps(ask).encode(), {
+                    "Content-Type": "application/json", "Authorization": "Bearer " + service["KEY"],
+                    "User-Agent": "oraspi-assistant/1.0"})
+                try:
+                    res = urllib.request.urlopen(req, timeout=timeout)
+                    res.model = name
+                    asked[label] = asked.get(label, 0) + 1
+                    return res
+                except urllib.error.HTTPError as e:
+                    failed = e
+                    refused.append("%s %s: %d %s" % (time.strftime("%H:%M:%S"), label, e.code,
+                                                     e.read(300).decode("utf-8", "replace").replace(service["KEY"], "")))
+                    del refused[:-12]
+                    # Not every model has the tools of the service.
+                    if e.code == 400 and ("tools" in ask or "reasoning_effort" in ask):
+                        ask.pop("tools", None)
+                        ask.pop("reasoning_effort", None)
+                        continue
+                    if e.code == 429:
+                        wait = e.headers.get("retry-after", "")
+                        resting[label] = time.time() + min(float(wait) if wait.replace(".", "").isdigit() else 60, 3600)
+                    elif e.code in (401, 403, 404):
+                        # A wrong key or a model that is gone: not again soon.
+                        resting[label] = time.time() + 600
+                    break
+                except OSError as e:
+                    # The service does not answer: try the next one.
+                    failed = e
+                    refused.append("%s %s: %r" % (time.strftime("%H:%M:%S"), label, e))
+                    del refused[:-12]
+                    resting[label] = time.time() + 30
+                    break
+        soon = min((resting[n] for n in labels if n in resting), default=0) - time.time()
+        if not 0 < soon or waited + soon > 30:
+            break
+        time.sleep(soon + 0.5)
+        waited += soon + 0.5
     raise failed
 
 
 def route(conf, message, before=()):
     """Ask the model on the internet what kind of message this is. before:
     the turns in front of it. Returns its answer as a dictionary (personal,
-    group, keywords, facts, topic), or None when it fails."""
+    group, keywords, facts, topic, search), or None when it fails."""
     asked = ""
     for role, text in before:
         asked += "Before, %s: %s\n" % (role, " ".join(text.split())[:400])
@@ -450,23 +516,49 @@ def route(conf, message, before=()):
                 "keywords": " ".join(w for w in got.get("keywords", []) if isinstance(w, str))[:200],
                 "facts": [f for f in facts if isinstance(f[0], str) and isinstance(f[1], str)
                           and f[0].startswith("The user")][:8],
-                "topic": got.get("topic") if isinstance(got.get("topic"), str) else ""}
-    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+                "topic": got.get("topic") if isinstance(got.get("topic"), str) else "",
+                "search": got["search"].strip()[:200] if isinstance(got.get("search"), str) else ""}
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
+        if not isinstance(e, urllib.error.HTTPError):
+            refused.append("%s sorting: %r" % (time.strftime("%H:%M:%S"), e))
         return None
+
+
+def look_up(words):
+    """What oraspi-osint finds on the web for these words. An empty list
+    when it finds nothing or does not answer."""
+    try:
+        with urllib.request.urlopen(OSINT + urllib.parse.quote(words), timeout=14) as res:
+            return [r for r in json.load(res)["results"] if r.get("text") or r.get("title")]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def host(url):
+    return urllib.parse.urlparse(url).netloc.removeprefix("www.") or "web"
 
 
 def remote_settings():
-    """URL, MODEL and KEY of an OpenAI-compatible service, or None. Optional:
-    TOOLS, tool types of the service itself, such as its web search, and
-    ROUTER, a second model that sorts the messages. MODEL and ROUTER can be
-    lists with commas: a service counts the use of each model apart, and when
-    one has no requests left the next one is asked."""
-    try:
-        with open(REMOTE) as f:
-            conf = dict(line.strip().split("=", 1) for line in f if "=" in line)
-        return conf if conf.get("URL") and conf.get("MODEL") and conf.get("KEY") else None
-    except (OSError, ValueError):
-        return None
+    """The services on the internet that can be asked, or None. Each has
+    URL, KEY and NAME of an OpenAI-compatible service, and:
+      MODEL   the models that write answers, best first
+      ROUTER  the models that sort messages, quickest first
+      TOOLS   tool types of the service itself, such as its web search
+    The first is the file "remote", the others are the files in "remote.d",
+    by name. For an answer the MODEL lists of all services are tried in
+    order, then the ROUTER lists; for sorting the other way round."""
+    found = []
+    more = sorted(os.listdir(REMOTE + ".d")) if os.path.isdir(REMOTE + ".d") else []
+    for path in [REMOTE] + [os.path.join(REMOTE + ".d", n) for n in more]:
+        try:
+            with open(path) as f:
+                service = dict(line.strip().split("=", 1) for line in f if "=" in line)
+        except (OSError, ValueError):
+            continue
+        if service.get("URL") and service.get("KEY") and (service.get("MODEL") or service.get("ROUTER")):
+            service["NAME"] = "main" if path == REMOTE else os.path.basename(path)
+            found.append(service)
+    return found or None
 
 
 def digest(text):
@@ -533,6 +625,25 @@ class Memory:
                 if f["id"] in groups:
                     f.update(group=groups[f["id"]], sorted=True)
             self._save()
+
+    def edit(self, fact_id, text=None, group=None):
+        """Change the words or the group of a fact, by the owner's hand."""
+        with self.lock:
+            for f in self.data["facts"]:
+                if f["id"] == fact_id:
+                    if text:
+                        f.update(text=" ".join(text.split())[:200], kind="said")
+                    if group:
+                        f.update(group=group, sorted=True)
+                    self._save()
+                    return True
+            return False
+
+    def groups(self):
+        """The fixed groups, then the ones that the owner made."""
+        with self.lock:
+            own = {f.get("group", "other") for f in self.data["facts"]} - set(GROUPS)
+        return list(GROUPS) + sorted(own)
 
     def core(self):
         """Who the owner is: the newest facts of the group "me"."""
@@ -706,6 +817,9 @@ def student():
             if not todo:
                 break
             name, n, piece = todo
+            # The chat comes first: both use the same processor.
+            while time.time() - chat_at[0] < 60:
+                time.sleep(5)
             for fact in find_facts(STUDY, STUDY_SHOTS, piece):
                 memory.add(fact, "learned")
             docs.was_read(name, n)
@@ -782,11 +896,15 @@ class Handler(BaseHTTPRequestHandler):
             # Closing stops the model when the reader went away.
             conn.close()
 
-    def remote(self, conf, turns, known, events, after):
+    def remote(self, conf, turns, known, events, after, search):
         """Answer from the model on the internet. False when it fails before
         the answer started: the model on the board answers then. known: the
         facts that it may use. events: what the client gets before the
-        answer. after: a function that gives events to send behind it."""
+        answer. after: a function that gives events to send behind it.
+        search: words to look up on the web first, or an empty string.
+        oraspi-osint does the search and the model gets what it found. When
+        it finds nothing, the model gets the search tool of the service,
+        which costs about ten times the tokens."""
         _, last, clock = turns[-1]
         when = TIME.match(clock) if isinstance(clock, str) else None
         now = ""
@@ -799,17 +917,25 @@ class Handler(BaseHTTPRequestHandler):
                      "do not repeat it back. Leave out what does not belong to the question: no tips about "
                      "their other plans. What they tell you now is kept for you, so never say that you "
                      "cannot remember:\n" + "\n".join("- " + f["text"] for f in known))
+        web = look_up(search) if search else []
+        if web:
+            about += ("\nFound on the web just now for \"%s\". Answer from it when it fits the question: "
+                      "give the facts themselves (dates, times, names, numbers), not a list of links. Use "
+                      "only what stands in this text: never add a name, a score, a date or a number of "
+                      "your own. When the text holds only a part, give that part and say what is "
+                      "missing. Say in a few words where a fact is from:\n" % search
+                      + "\n".join("[%s] %s: %s" % (host(r["url"]), r["title"], r["text"]) for r in web))
         msgs = [{"role": "system", "content": REMOTE_SYSTEM % now + about}]
         for (r1, t1, _), (r2, t2, _) in zip(turns, turns[1:]):
             if r1 == "user" and r2 == "assistant" and digest(t2) in public:
                 msgs += [{"role": "user", "content": t1}, {"role": "assistant", "content": t2}]
         msgs.append({"role": "user", "content": last})
-        body = {"messages": msgs, "stream": True, "max_tokens": 2000}
-        if conf.get("TOOLS"):
-            body["tools"] = [{"type": t} for t in conf["TOOLS"].split(",")]
+        body = {"messages": msgs, "stream": True, "max_tokens": 1500}
         try:
-            res = remote_call(conf, body, 30, models(conf, "MODEL", "ROUTER"))
-        except (OSError, ValueError):
+            res = remote_call(conf, body, 30, models(conf, "MODEL", "ROUTER"), bool(search and not web))
+        except (OSError, ValueError) as e:
+            if not isinstance(e, urllib.error.HTTPError):
+                refused.append("%s answer: %r" % (time.strftime("%H:%M:%S"), e))
             return False
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -822,7 +948,8 @@ class Handler(BaseHTTPRequestHandler):
 
         for event in events:
             send(event)
-        send({"sources": ["internet: " + res.model]})
+        seen = list(dict.fromkeys(host(r["url"]) for r in web))[:4]
+        send({"sources": ["internet: " + res.model] + (["web: " + ", ".join(seen)] if seen else [])})
         # Only the text of the answer is passed on, without the source marks
         # of a web search. A mark can come in parts, so an open one is held.
         answer, held = "", ""
@@ -841,6 +968,9 @@ class Handler(BaseHTTPRequestHandler):
                 if text:
                     answer += text
                     send({"choices": [{"index": 0, "delta": {"content": text}}]})
+        if not answer.strip():
+            # The model thought and wrote nothing. Do not show an empty line.
+            send({"choices": [{"index": 0, "delta": {"content": "No answer came back. Please ask once more."}}]})
         for event in after() if after else []:
             send(event)
         send({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
@@ -850,6 +980,26 @@ class Handler(BaseHTTPRequestHandler):
             docs.note(last, answer)
         while len(public) > 500:
             public.popitem(last=False)
+        return True
+
+    def web_only(self, words, events, after):
+        """No model on the internet can be asked: show what the search found,
+        as it is. False when it found nothing."""
+        web = [r for r in look_up(words) if r.get("text")][:5]
+        if not web:
+            return False
+        text = "No model can be asked right now. This is what the web search found:\n"
+        for r in web:
+            text += "\n- %s (%s)\n  %s\n" % (r["title"], host(r["url"]), " ".join(r["text"].split())[:260])
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        seen = list(dict.fromkeys(host(r["url"]) for r in web))[:4]
+        for event in events + [{"sources": ["web: " + ", ".join(seen)]},
+                               {"choices": [{"index": 0, "delta": {"content": text}}]}] + (after() if after else []):
+            self.wfile.write(b"data: %s\n\n" % json.dumps(event).encode())
+        self.wfile.write(b'data: {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
         return True
 
     def passthrough(self, method):
@@ -867,6 +1017,7 @@ class Handler(BaseHTTPRequestHandler):
         if not turns or turns[-1][0] != "user":
             raise ValueError("no user message")
         last = turns[-1][1]
+        chat_at[0] = time.time()
         # With a model on the internet: it sorts the message first and
         # answers a general one itself.
         conf = remote_settings()
@@ -889,7 +1040,13 @@ class Handler(BaseHTTPRequestHandler):
         if sorted_ and not found and (not sorted_["personal"] or share):
             mine = memory.core() if share else []
             if self.remote(conf, turns, mine + [f for f in known if f not in mine] if share else [],
-                           events, after):
+                           events, after, sorted_["search"]):
+                return
+        # Without a model on the internet, a question about the world gets
+        # the search results as they are: better than a guess of the small
+        # model here. What is about the owner stays with the model here.
+        if conf and not found and not ABOUT_ME.search(last) and not (sorted_ and sorted_["personal"]):
+            if self.web_only((sorted_ and sorted_["search"]) or last, events, after):
                 return
 
         # The day goes into the system prompt, which the model keeps for the
@@ -951,9 +1108,13 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(200, body=f.read(), ctype="text/html; charset=utf-8")
             elif self.path == "/memory":
                 self.reply(200, {"facts": [{"id": f["id"], "text": f["text"], "group": f.get("group", "other")}
-                                           for f in memory.facts()], "groups": GROUPS})
+                                           for f in memory.facts()], "groups": memory.groups()})
             elif self.path == "/docs":
                 self.reply(200, {"docs": docs.listing()})
+            elif self.path == "/limits":
+                # Seconds until each remote model that refused can be asked again.
+                self.reply(200, {"resting": {n: int(t - time.time()) for n, t in resting.items() if t > time.time()},
+                                 "answered": asked, "refused": refused})
             elif self.path.startswith("/v1/") or self.path in ("/health", "/props"):
                 self.passthrough("GET")
             else:
@@ -967,12 +1128,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.chat()
             elif self.path == "/memory":
                 req = json.loads(self.body())
+                group = group_name(req.get("group"))
                 if isinstance(req.get("add"), str) and req["add"].strip():
-                    self.reply(200, {"id": memory.add(req["add"], "said")})
+                    done = memory.add(req["add"], "said", group=group or "other")
+                    if done and group:
+                        memory.edit(done, group=group)
+                    self.reply(200, {"id": done})
+                elif isinstance(req.get("edit"), int):
+                    text = req.get("text") if isinstance(req.get("text"), str) and req["text"].strip() else None
+                    self.reply(200, {"edited": memory.edit(req["edit"], text, group)})
                 elif isinstance(req.get("forget"), int):
                     self.reply(200, {"forgotten": memory.forget(req["forget"])})
                 else:
-                    self.reply(400, {"error": "add or forget"})
+                    self.reply(400, {"error": "add, edit or forget"})
             elif self.path == "/upload":
                 self.upload()
             elif self.path == "/docs":

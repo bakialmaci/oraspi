@@ -495,6 +495,10 @@ The files are never sent. The sorting also fills the memory, on the board:
   share a word with it, not the whole memory.
 - **Context.** The sorting sees the two turns before a message, so "save
   this" keeps what was said just before.
+- **Your own hand.** The **Memory** button on the chat page opens a panel
+  with all facts by group. Change a line and press Enter, move it to another
+  group, remove it, or add a note of your own (an account, an address). A
+  group can be one of your own: choose "new group...".
 - **A sign.** Under an answer, `memorized: ...` shows each fact that went
   into the memory with this message.
 - **Nothing lost.** A message with a word for yourself in it (I, my, me...)
@@ -525,8 +529,62 @@ question about dinner sends what the memory holds about food, not about your
 health. Files stay on the board, and a question that a file answers is still
 answered there. `oraspi-llm share off` goes back, and is the default.
 
-Measured with Groq: sorting takes 0.3 s, a general answer 1 to 3 s. A web
-search costs about 10000 tokens of the free allowance.
+#### Web search
+
+The remote model answers from what it knows. When a message needs facts that
+are new or local (a place, opening hours, a price, news), the sorting gives
+the words to search for, and `oraspi-osint` looks them up before the model
+answers. It runs on the board all the time and asks several open sources at
+once:
+
+| Source | For |
+|---|---|
+| DuckDuckGo (its light page) | web results |
+| The three best pages of those results | the part that holds the search words, tables too |
+| Wikipedia API | background |
+| Google News feed | news of the last days |
+| OpenStreetMap (Nominatim) | places and addresses |
+
+None of them needs an account or a key. Only the search words leave the
+board. The model gets about 1700 tokens of found text and writes one clean
+answer from it, marked `from: internet: MODEL, web: SITES`. A search takes 1
+to 4 s and is kept for 15 minutes. The DuckDuckGo page is made for people,
+not for programs, so it can change or refuse; then the search tool of the
+service is used when one is set, which costs about 10000 tokens.
+
+`oraspi-keep` runs the model server, the assistant and the search. It starts
+one again within 3 seconds when it stops. The assistant and the search are
+also started again when they do not answer three times in a row, so a frozen
+one is back within a minute.
+
+#### More than one service
+
+A free tier ends: a number of requests or tokens for each model, each minute
+and each day. Add more services, and the assistant always has a model to ask:
+
+```sh
+oraspi-llm provider add NAME https://HOST/v1   # asks for the key, not shown
+oraspi-llm provider models NAME                # the models the service has
+oraspi-llm provider set NAME ANSWER-MODELS SORT-MODELS
+oraspi-llm provider list
+```
+
+Each service has models that write answers (the best first) and models that
+sort messages (the quickest first), as lists with commas. `main` is the
+service of `oraspi-llm remote`. For an answer the answer models of all
+services are tried in order, then the sorting models; for sorting the other
+way round. A model that refuses rests for the time the service names, and
+the next one is asked. Any OpenAI-compatible service works.
+
+When no model can be asked at all, a question about the world gets the
+results of the web search as they are: titles, sites and the text found. A
+message about you is answered by the model on the board.
+
+`https://oraspi.local/limits` shows which remote models rest and why the
+service refused, and how often each model answered.
+
+Measured with Groq: sorting takes 0.3 s, a general answer 1 to 3 s, an
+answer with a web search 3 to 7 s.
 
 ### Chat in the terminal
 
@@ -679,7 +737,7 @@ small C program that sets the `tryboot` flag. No other package is installed.
 | Boot | No U-Boot, no splash, `boot_delay=0`, `gpu_mem=16`, kernel `quiet`. |
 | Storage | Two root file systems (slot a and b), ext4, read-write. `/boot` is mounted read-only. Logs and `/tmp` are in RAM. `/data` (the language model, the memory of the assistant, the certificate) is made on the rest of the card when the first model is sent. It is ext4 with a journal, mounted read-write. |
 | Updates | A/B over SSH with `scripts/ota.sh`, trial boot with the firmware's `tryboot` flag and the hardware watchdog, automatic return to the previous system. |
-| Language model | llama.cpp 1.2.0 (`llama-server`) on 127.0.0.1:8080 and the assistant (`oraspi-brain`, Python 3) on 127.0.0.1:8081, both as user `llm`, started at boot when `/data/model.gguf` exists. The model is read into RAM once. Shared on the network, the assistant serves HTTPS on port 443 and `oraspi-names` answers for `oraspi.local`. |
+| Language model | llama.cpp 1.2.0 (`llama-server`) on 127.0.0.1:8080 and the assistant (`oraspi-brain`, Python 3) on 127.0.0.1:8081, both as user `llm`, started at boot when `/data/model.gguf` exists. The model is read into RAM once. Shared on the network, the assistant serves HTTPS on port 443 and `oraspi-names` answers for `oraspi.local`. `oraspi-osint` on 127.0.0.1:8082 searches the web for the assistant. `oraspi-keep` starts each of them again when it stops. |
 | Console | Serial console on GPIO 14/15, 115200 baud. |
 
 ## Security
@@ -740,7 +798,7 @@ layers/meta-oraspi/       this project's Yocto layer
   recipes-core/images/        oraspi-image: the full package list
   recipes-core/oraspi-ota/    update tool on the board (oraspi-ota)
   recipes-support/llama-cpp/  llama-server, pinned, with one patch
-  recipes-support/oraspi-llm/ model tool (oraspi-llm), assistant (oraspi-brain), /data
+  recipes-support/oraspi-llm/ model tool (oraspi-llm), assistant (oraspi-brain), web search (oraspi-osint), /data
   recipes-connectivity/       oraspi-config (Wi-Fi, SSH key), oraspi-network
   recipes-*/ (*.bbappend)     changes to busybox, the boot scripts, dropbear,
                               wpa_supplicant, curl, config.txt, fstab and the
