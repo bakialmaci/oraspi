@@ -249,7 +249,6 @@ error: The update was not kept. The board runs the previous system.
 | `./oraspi help` | Show the list of commands. |
 | `./oraspi ai` | Chat with the assistant on the board, in the terminal. |
 | `./oraspi ai lan on` | Open the chat page to the local network as `https://oraspi.local`. `off` closes it. |
-| `./oraspi ai link` | Print the owner link: a browser that opened it uses your memory. |
 | `./oraspi ai learn PATH` | Teach the assistant a text file or a folder. Run again to bring it up to date. |
 | `./oraspi ai docs` | List the learned files. `./oraspi ai unlearn NAME` removes one. |
 | `./oraspi ssh` | Log in to the board as `root`. It finds the board like `ai` does. |
@@ -285,8 +284,7 @@ kept, so it can be used in scripts.
 | `oraspi-ota commit` | During a trial, keep the system that runs now (within 120 s of the start). |
 | `oraspi-llm status` | Show the language model, the server, the memory and the space on `/data`. |
 | `oraspi-llm lan on` | Open the assistant and the model API to the local network over HTTPS. `off` closes it. |
-| `oraspi-llm link` | Print the owner link. |
-| `oraspi-llm remote URL MODEL` | Use a bigger model on the internet for questions that your own data does not cover. `off` removes it. |
+| `oraspi-llm remote URL MODEL [TOOL [ROUTER]]` | Use a bigger model on the internet for messages that are not about you. `off` removes it. |
 | `/etc/init.d/oraspi-llm restart` | Restart the model server and the assistant. `stop` frees their RAM. |
 | `wpa_cli status` | Show the Wi-Fi connection. |
 | `ip addr` | Show the IP addresses. |
@@ -409,34 +407,52 @@ Limits, as measured with LFM2.5-350M:
 ### A bigger model for general questions
 
 The model on the board is good with your own data and weak at everything
-else. So the assistant can pass the other questions to a bigger model on the
+else. So the assistant can pass general questions to a bigger model on the
 internet. Any service with an OpenAI-compatible API works. Several have a
 free tier that needs an account but no payment, for example
 [Groq](https://console.groq.com). Check the limits and the data policy of the
 service you pick.
 
-On the board (`./oraspi ssh`), give the address and the model name. The
-command asks for the API key and does not show it:
+On the board (`./oraspi ssh`), give the address, the model name and, if the
+service has them, its web search tool and a second, fast model that sorts
+the messages. A service counts the use of each model apart, so a web search
+does not use up the sorting. The command asks for the API key and
+does not show it:
 
 ```sh
-oraspi-llm remote https://api.groq.com/openai/v1 qwen/qwen3.8-27b
+oraspi-llm remote https://api.groq.com/openai/v1 openai/gpt-oss-120b browser_search qwen/qwen3.8-27b
 ```
 
-The model names of a service change. Its `/models` address lists the current
-ones. A wrong name is not an error for the chat: the board answers by itself,
-and the answer has no `from: internet` line.
+`oraspi-llm remote off` removes it. The model names of a service change. Its
+`/models` address lists the current ones. A wrong name is not an error for
+the chat: the board answers by itself, and the answer has no `from: internet`
+line.
 
-`oraspi-llm remote off` removes it. What goes where:
+The remote model first reads each message alone and sorts it:
 
 | Message | Answered by | Leaves the board |
 |---|---|---|
-| A question that your files or your memory cover | the board | nothing |
-| A message that teaches a fact about you | the board | nothing |
-| Any other message | the remote model | the message, and earlier turns that the remote model answered itself |
+| About you: a fact you tell, or a question that needs your memory or files | the board | the message, for sorting |
+| General knowledge, advice, small talk | the remote model, with a web search when it needs one | the message, and earlier turns that the remote model answered itself |
 
-The memory and the files are never sent. An answer from the remote model is
-marked `from: internet: MODEL`. Without a network, or when the service
-refuses a request, the board answers by itself.
+The memory and the files are never sent. Three more things come out of the
+sorting and stay on the board:
+
+- **Facts about you.** The remote model names the lasting facts that a
+  message states and what each is about (name, age, home city). A new fact
+  replaces the old one about the same thing, so the memory stays current.
+- **Other words for a question,** so "what age am I" finds a fact that says
+  "29 years old".
+- **Your interests.** The third question about a subject adds a fact such as
+  "The user often asks about cooking".
+
+Each answer from the remote model is also kept on the board (the newest 300,
+listed as `internet/answers`), so it can be found again without the internet.
+An answer from the remote model is marked `from: internet: MODEL`. Without a
+network, or when the service refuses a request, the board answers by itself.
+
+Measured with Groq: sorting takes 0.3 s, a general answer 1 to 3 s. A web
+search costs about 10000 tokens of the free allowance.
 
 ### Chat in the terminal
 
@@ -463,7 +479,7 @@ The answer appears while the model writes it. `/memory` shows what the
 assistant knows about you and `/forget N` removes a fact. `/new` starts a new
 conversation, `/status` shows the board, Ctrl+C stops an answer and `/exit`
 or Ctrl+D leaves. The command opens the SSH tunnel itself and closes it at the
-end. Who comes through SSH is the owner. It needs `python3` and `ssh` on your
+end. It needs `python3` and `ssh` on your
 computer, not Docker.
 
 The command finds the board by itself. It looks on the local network for
@@ -501,21 +517,11 @@ certificate. Accept it once per device, or install `/data/tls/cert.pem` from
 the board as a trusted certificate. A certificate without a warning needs a
 public domain name that you own.
 
-There is no login: everyone on the network can chat and use the model API.
-A visitor is a guest: the assistant does not use the memory for a guest and
-learns nothing from one. To use your memory from your own phone or browser,
-print the owner link and open it there once:
-
-```sh
-./oraspi ai link
-```
-
-The link carries a key that the browser keeps. Treat it like a password: who
-has it can read and change the memory.
-
-Open the board only on a network you trust, and do not forward the ports to
-the internet. If a device does not find `oraspi.local`, use the address in
-brackets.
+There is no login. The board is a personal assistant for one person: whoever
+reaches the page uses the memory and the files, and can read and change
+them. Open it only on a network where that is fine, and do not forward the
+ports to the internet. If a device does not find `oraspi.local`, use the
+address in brackets.
 
 ### Get fast and correct answers
 
@@ -613,10 +619,11 @@ small C program that sets the `tryboot` flag. No other package is installed.
   HTTPS on port 443 with no login, a redirect on port 80, and multicast DNS on
   UDP port 5353.
 - The memory of the assistant and the learned files stay on the board, in a
-  directory that only its user can read. On the network they are used and
-  shown only to a browser with the owner key. Guests get an assistant without
-  memory. With a remote model set up, other messages go to that service. Its
-  API key is kept in the same directory.
+  directory that only its user can read. The assistant has no login: after
+  `oraspi-llm lan on`, everyone on the local network can read and change
+  them through the chat page. With a remote model set up, each message goes
+  to that service for sorting, and general ones for the answer. Its API key
+  is kept in the same directory.
 - `root` has no password on the serial console. Only someone with physical
   access to the board can use it.
 - Only the WPA hash of the Wi-Fi passphrase goes into the image. The passphrase

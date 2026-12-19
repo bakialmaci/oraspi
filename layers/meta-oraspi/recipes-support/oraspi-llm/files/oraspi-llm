@@ -11,15 +11,16 @@
 # oraspi-brain (the assistant and its chat page, 127.0.0.1:8081). Use them on
 # the board, or from another computer through an SSH tunnel. "lan on" opens
 # the assistant to the local network as https://HOSTNAME.local (port 443),
-# with a certificate made on the board and signed by itself. A visitor there
-# gets a plain assistant. Only a browser that opened the owner link ("link")
-# uses the memory.
+# with a certificate made on the board and signed by itself. There is no
+# login: the board is for one person, and whoever reaches it uses the memory.
 #
 #   status                          show the model, the server and the memory
 #   lan on|off                      open or close the assistant to the local network
-#   link                            print the owner link for a phone or a browser
-#   remote URL MODEL | off          use a bigger model on the internet for questions
-#                                   that the memory and the files do not cover
+#   remote URL MODEL [TOOL [ROUTER]] | off
+#                                   use a bigger model on the internet for messages
+#                                   that are not about the owner. TOOL is a tool
+#                                   of the service itself, such as browser_search.
+#                                   ROUTER is a second model that sorts the messages
 #   install SHA256 [NAME] < MODEL   write a model, check it, restart the server
 #   mount                           mount /data if it exists (at boot)
 
@@ -106,7 +107,7 @@ cmd_status() {
         files=$(grep -c '"sha"' $DATA/brain/docs.json 2> /dev/null || true)
         echo "Memory: ${n:-0} facts about the owner, ${files:-0} files"
         if [ -f $DATA/brain/remote ]; then
-            echo "Remote model: $(sed -n 's/^MODEL=//p' $DATA/brain/remote), for questions the memory and the files do not cover"
+            echo "Remote model: $(sed -n 's/^MODEL=//p' $DATA/brain/remote), for messages that are not about the owner"
         fi
     else
         echo "Server: stopped"
@@ -179,14 +180,6 @@ cmd_lan() {
     cmd_status | grep '^Network:'
 }
 
-cmd_link() {
-    [ -f $DATA/lan ] || die "open the assistant to the network first: oraspi-llm lan on"
-    [ -f $DATA/brain/key ] || die "the assistant is not running"
-    echo "https://$(hostname).local/#key=$(cat $DATA/brain/key)"
-    echo "Open this link once on your own phone or browser: it then uses your memory." >&2
-    echo "Keep it private. Everyone else on the network gets a plain assistant." >&2
-}
-
 # The settings of an OpenAI-compatible service. The key is asked for here, so
 # it is not kept in the history of the shell.
 cmd_remote() {
@@ -195,7 +188,7 @@ cmd_remote() {
         echo "Remote model: off. The model on the board answers everything."
         return
     fi
-    [ $# -eq 2 ] || die "usage: oraspi-llm remote URL MODEL | off"
+    [ $# -ge 2 ] && [ $# -le 4 ] || die "usage: oraspi-llm remote URL MODEL [TOOL [ROUTER]] | off"
     case "$1" in
     https://*) ;;
     *) die "the URL must start with https://" ;;
@@ -207,7 +200,7 @@ cmd_remote() {
     stty echo 2> /dev/null || true
     echo >&2
     [ -n "$key" ] || die "no key given"
-    (umask 077 && printf 'URL=%s\nMODEL=%s\nKEY=%s\n' "$1" "$2" "$key" > $DATA/brain/remote.new)
+    (umask 077 && printf 'URL=%s\nMODEL=%s\nKEY=%s\nTOOLS=%s\nROUTER=%s\n' "$1" "$2" "$key" "${3:-}" "${4:-}" > $DATA/brain/remote.new)
     chown llm:llm $DATA/brain/remote.new
     mv $DATA/brain/remote.new $DATA/brain/remote
     sync
@@ -218,7 +211,6 @@ cmd=${1:-}
 [ $# -eq 0 ] || shift
 case "$cmd" in
 status) cmd_status ;;
-link) cmd_link ;;
 remote) cmd_remote "$@" ;;
 lan)
     trap cleanup EXIT
@@ -232,7 +224,7 @@ install)
     cmd_install "$@"
     ;;
 *)
-    echo "Usage: oraspi-llm status|lan on|off|link|remote URL MODEL|install SHA256 [NAME]|mount" >&2
+    echo "Usage: oraspi-llm status|lan on|off|remote URL MODEL [TOOL [ROUTER]]|install SHA256 [NAME]|mount" >&2
     exit 2
     ;;
 esac

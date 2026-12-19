@@ -3,7 +3,6 @@
 
     ./oraspi ai [BOARD]      chat in the terminal
     ./oraspi ai lan on|off   open or close the chat page to the local network
-    ./oraspi ai link         print the owner link for a phone or a browser
     ./oraspi ai learn PATH   teach it a text file, or all text files of a folder
     ./oraspi ai docs         list the files it has learned
     ./oraspi ai unlearn NAME forget a file
@@ -16,8 +15,7 @@ SSH port like the board does are asked, with your SSH key, whether they are
 an oraspi board.
 
 The script logs in as root with your SSH key, opens a tunnel to the assistant
-on the board and closes it at the end. Who comes through SSH is the owner:
-the assistant uses and fills its memory. Extra ssh options can be set in
+on the board and closes it at the end. Extra ssh options can be set in
 ORASPI_SSH_OPTS. Only the Python standard library is used.
 """
 from concurrent.futures import ThreadPoolExecutor
@@ -274,15 +272,13 @@ def remember(board):
 
 def main():
     usage = ("usage: oraspi ai [BOARD] | oraspi ai learn PATH... | oraspi ai docs | oraspi ai unlearn NAME\n"
-             "       oraspi ai lan on|off | oraspi ai link | oraspi ssh [BOARD]")
+             "       oraspi ai lan on|off | oraspi ssh [BOARD]")
     mode, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("", [])
     lan = files = None
     if mode == "ai" and args[:1] == ["lan"]:
         if args[1:] not in (["on"], ["off"]):
             die(usage)
         lan, args = "lan " + args[1], []
-    elif mode == "ai" and args == ["link"]:
-        lan, args = "link", []
     elif mode == "ai" and args[:1] in (["learn"], ["unlearn"], ["docs"]):
         if (args[0] == "docs") != (len(args) == 1) or (args[0] == "unlearn" and len(args) != 2):
             die(usage)

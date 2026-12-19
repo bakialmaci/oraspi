@@ -23,7 +23,7 @@
 <body>
 <div id="log"><b>oraspi ai</b> <span class="dim"> personal assistant on the board
   Type a message and press Enter. /help lists the commands, Esc stops an answer.
-  A small model: good for short tasks in English. It can be wrong about facts.</span>
+  It remembers what you tell it about yourself. /memory shows what it knows.</span>
 </div>
 <form id="form">
   <input id="text" autocomplete="off" autofocus placeholder="Message">
@@ -35,18 +35,7 @@ const HELP = "\n  /new        start a new conversation\n  /memory     show what 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const log = document.getElementById("log"), text = document.getElementById("text");
-let turns = [], stop = null, owner = false, key = "";
-
-// The owner link carries a key after "#". It is kept in this browser and
-// taken out of the address bar.
-try {
-  const m = location.hash.match(/^#key=([A-Za-z0-9_-]{16,64})$/);
-  if (m) {
-    localStorage.setItem("oraspi-key", m[1]);
-    window.history.replaceState(null, "", location.pathname);
-  }
-  key = localStorage.getItem("oraspi-key") || "";
-} catch (e) { /* no storage: a guest */ }
+let turns = [], stop = null;
 
 function add(cls, s) {
   const e = document.createElement("span");
@@ -58,9 +47,8 @@ function add(cls, s) {
 }
 
 function api(path, body, signal) {
-  const headers = {"Content-Type": "application/json"};
-  if (key) headers["X-Oraspi-Key"] = key;
-  return fetch(path, {method: body ? "POST" : "GET", headers, signal, body: body ? JSON.stringify(body) : undefined});
+  return fetch(path, {method: body ? "POST" : "GET", headers: {"Content-Type": "application/json"}, signal,
+                      body: body ? JSON.stringify(body) : undefined});
 }
 
 function now() {
@@ -118,7 +106,6 @@ async function ask(msg) {
 }
 
 async function memory(forget) {
-  if (!owner) { add("dim", "\n  The memory is for the owner. Open the owner link on this device.\n"); return; }
   try {
     if (forget) {
       const r = await (await api("memory", {forget})).json();
@@ -148,11 +135,6 @@ document.getElementById("form").addEventListener("submit", e => {
 });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && stop) stop.abort(); });
 
-api("whoami").then(r => r.json()).then(r => {
-  owner = r.owner;
-  add("dim", owner ? "  Owner: I remember what you tell me about yourself.\n"
-                   : "  Guest: nothing you write is remembered.\n");
-}).catch(() => {});
 </script>
 </body>
 </html>
