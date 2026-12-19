@@ -183,10 +183,13 @@ You do not need the address. Log in with:
 ./oraspi ssh
 ```
 
-The first time, the command looks on your network for hosts that answer on
-the SSH port like the board does, and asks them with your SSH key. It keeps
-the address that worked in `.oraspi-board`. When the address changes later,
-it looks again. `./oraspi find` prints the address, for `ssh root@ADDRESS`,
+The first time, the command looks for the board: first by its name
+(`oraspi.local`), then at every address of each network your computer is on
+(cable, Wi-Fi). It knows the board by its chat page or, with your SSH key, by
+asking it. It keeps the address that worked in `.oraspi-board`. When the
+address changes later, it looks again. The computer must be on the same
+network as the board, and its SSH key must be the one in `.env` at build
+time: the board lets no other key in. `./oraspi find` prints the address, for `ssh root@ADDRESS`,
 `scp` or a browser. The examples below show `192.168.1.23`: yours is
 different.
 
@@ -431,10 +434,11 @@ The assistant keeps two things about you: the facts it gathers from what you
 say (the memory), and your own documents (the files). Give it a file in one
 of three ways:
 
-- On the chat page: the **Files** button, or drop files on the page.
-- In the terminal: `./oraspi ai learn PATH` for a file or a whole folder.
-- On the page, `/files` lists them and `/unlearn NAME` removes one. In the
-  terminal: `./oraspi ai docs` and `./oraspi ai unlearn NAME`.
+- On the chat page: the paper clip beside the message field, or drop files
+  on the page. The **Files** tab of the panel lists them, shows how far each
+  is read, and removes one.
+- In the terminal: `./oraspi ai learn PATH` for a file or a whole folder,
+  `./oraspi ai docs` to list them and `./oraspi ai unlearn NAME`.
 
 Text files and PDFs work (up to 20 MB on the page). The board reads a PDF
 itself and keeps its text in `/data/brain/files`, not the PDF. A scan is a
@@ -497,8 +501,14 @@ The files are never sent. The sorting also fills the memory, on the board:
   this" keeps what was said just before.
 - **Your own hand.** The **Memory** button on the chat page opens a panel
   with all facts by group. Change a line and press Enter, move it to another
-  group, remove it, or add a note of your own (an account, an address). A
-  group can be one of your own: choose "new group...".
+  group, remove it, search, or add a note of your own (an account, an
+  address). A group can be one of your own: choose "new group...".
+- **The page.** Answers on the chat page come as formatted text: lists,
+  tables for things that compare, code. Under each answer are the model, the
+  web pages it used as links, what went into the memory, and the time it
+  took. It fits a phone and follows the light or dark setting of the device.
+  The foot of the panel shows the board live: processor, heat, memory,
+  storage, ping, Wi-Fi signal and how many remote models can be asked.
 - **A sign.** Under an answer, `memorized: ...` shows each fact that went
   into the memory with this message.
 - **Nothing lost.** A message with a word for yourself in it (I, my, me...)

@@ -10,9 +10,11 @@
 
 BOARD is an address, for example 192.168.1.50. Without BOARD the script uses
 ORASPI_BOARD, then the address that worked last time (kept in .oraspi-board),
-then it looks for the board on the local network: hosts that answer on the
-SSH port like the board does are asked, with your SSH key, whether they are
-an oraspi board.
+then it looks for the board on the local network: first by its name
+(oraspi.local, or NAME.local with ORASPI_NAME=NAME), then every address of
+each network this computer is on. A host that answers on the SSH port like
+the board does is the board when it serves the chat page or, asked with your
+SSH key, says so.
 
 The script logs in as root with your SSH key, opens a tunnel to the assistant
 on the board and closes it at the end. Extra ssh options can be set in
@@ -22,8 +24,11 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import hashlib
 import os
+import re
 import shlex
 import socket
+import ssl
+import struct
 import subprocess
 import sys
 import threading
@@ -85,13 +90,80 @@ def ssh_banner(host):
 
 
 def is_board(host):
+    """Does this host say that it is an oraspi board? First its chat page,
+    which needs no login, then a look over SSH with your key."""
+    try:
+        with urllib.request.urlopen(f"https://{host}/", timeout=2, context=ssl._create_unverified_context()) as r:
+            if b"oraspi" in r.read(4000):
+                return True
+    except (urllib.error.URLError, OSError, ValueError):
+        pass
     run = subprocess.run(ssh_base(host) + ["test -x /usr/sbin/oraspi-llm"],
                          stdin=subprocess.DEVNULL, capture_output=True)
     return run.returncode == 0
 
 
+def by_name(name):
+    """Ask the local network who has the name NAME.local (mDNS). Returns
+    the address that answers, or "". The board answers when its chat page
+    is open to the network."""
+    asked = b"".join(bytes([len(part)]) + part.encode() for part in (name + ".local").split(".")) + b"\0"
+    # One question for an A record, with the answer sent straight back.
+    packet = struct.pack(">HHHHHH", 0, 0, 1, 0, 0, 0) + asked + struct.pack(">HH", 1, 0x8001)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(1.2)
+            s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+            for _ in range(2):
+                s.sendto(packet, ("224.0.0.251", 5353))
+                try:
+                    data, sender = s.recvfrom(1500)
+                except socket.timeout:
+                    continue
+                if struct.unpack(">H", data[6:8])[0]:
+                    return sender[0]
+    except OSError:
+        pass
+    return ""
+
+
+def my_networks():
+    """The local networks of this computer as "A.B.C", the one of the
+    default route first. A computer can have several: cable, Wi-Fi, VPN."""
+    found = []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            # Nothing is sent: this only asks which address would be used.
+            s.connect(("192.0.2.1", 9))
+            found.append(s.getsockname()[0])
+        except OSError:
+            pass
+    try:
+        found += socket.gethostbyname_ex(socket.gethostname())[2]
+    except OSError:
+        pass
+    for command in (["ip", "-4", "-o", "addr"], ["ifconfig"], ["ipconfig"]):
+        try:
+            out = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        found += re.findall(r"(?<![\d.])(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?![\d.])", out)
+    nets, mine = [], set()
+    for address in found:
+        a, b, c, d = (int(n) for n in address.split("."))
+        private = a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168)
+        if private and d not in (0, 255) and max(a, b, c, d) <= 255:
+            mine.add(address)
+            net = f"{a}.{b}.{c}"
+            if net not in nets:
+                nets.append(net)
+    return nets[:6], mine
+
+
 def find_board():
-    """The saved address if it still answers, else a search of the local network."""
+    """The saved address if it still answers, else a search of the local
+    network: by the name of the board, then every address of each network
+    this computer is on."""
     try:
         saved = open(SAVED).read().strip()
     except OSError:
@@ -99,23 +171,31 @@ def find_board():
     if saved and ssh_banner(saved):
         return saved
 
-    # The address of this computer on its default route. Nothing is sent.
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        try:
-            s.connect(("192.0.2.1", 9))
-            me = s.getsockname()[0]
-        except OSError:
-            die("no network. Give the address: oraspi ai BOARD")
-    net = me.rsplit(".", 1)[0]
-    print(dim(f"  Looking for the board on {net}.0/24 ..."), file=sys.stderr)
-    hosts = [f"{net}.{i}" for i in range(1, 255) if f"{net}.{i}" != me]
-    with ThreadPoolExecutor(64) as pool:
+    name = os.environ.get("ORASPI_NAME", "oraspi")
+    named = by_name(name)
+    if named and "dropbear" in ssh_banner(named):
+        return named
+
+    nets, mine = my_networks()
+    if not nets:
+        die("no local network found. Give the address: oraspi ai BOARD")
+    print(dim("  Looking for the board on " + ", ".join(n + ".0/24" for n in nets) + " ..."), file=sys.stderr)
+    hosts = [f"{net}.{i}" for net in nets for i in range(1, 255) if f"{net}.{i}" not in mine]
+    with ThreadPoolExecutor(128) as pool:
         banners = list(pool.map(ssh_banner, hosts))
     # The board runs the dropbear SSH server.
-    for host in (h for h, b in zip(hosts, banners) if "dropbear" in b):
+    like = [h for h, b in zip(hosts, banners) if "dropbear" in b]
+    for host in like:
         if is_board(host):
             return host
-    die("no board found on the local network. Give the address: oraspi ai BOARD")
+    if len(like) == 1:
+        # It did not let this computer in, but nothing else looks like it.
+        print(dim(f"  {like[0]} looks like the board, but it did not accept your SSH key."), file=sys.stderr)
+        return like[0]
+    if like:
+        die("several devices look like the board: " + ", ".join(like) + ". Give the address: oraspi ai BOARD")
+    die("no board found on " + ", ".join(n + ".0/24" for n in nets) + ". Is it switched on, and on the same "
+        "network as this computer (not a guest Wi-Fi)? Or give the address: oraspi ai BOARD")
 
 
 def board_status(board):

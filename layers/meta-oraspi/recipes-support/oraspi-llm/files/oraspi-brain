@@ -40,6 +40,7 @@ model on the board when that one found nothing or did not answer.
   GET  /memory      the facts
   POST /memory      {"add": TEXT, "group": GROUP}, {"forget": ID} or
                     {"edit": ID, "text": TEXT, "group": GROUP}
+  GET  /stats       the state of the board: processor, memory, heat, disk, Wi-Fi
   GET  /limits      the remote models that rest, and for how many seconds
   GET  /docs        the files
   POST /docs        {"name": NAME, "text": TEXT}, {"forget": NAME} or
@@ -366,8 +367,14 @@ FROM_FILES = ("These lines are from the user's own files. They are about the use
 
 # --- the model on the internet ---
 
-REMOTE_SYSTEM = ("You are a helpful assistant in a text terminal. Answer clearly and briefly: a few sentences, "
-                 "or a short list when it helps. Plain text only: no markdown, no emoji, no source marks. "
+PLAIN = ("You are a helpful assistant in a text terminal. Answer clearly and briefly: a few sentences, "
+         "or a short list when it helps. Plain text only: no markdown, no emoji, no source marks. ")
+# For a client that shows Markdown, such as the chat page.
+RICH = ("You are a helpful assistant. Answer clearly and to the point, in Markdown that is easy to scan: "
+        "the answer itself first, short paragraphs, bold for the key words, a list for steps or separate "
+        "points, and a table when you compare things or give several items with the same fields (times, "
+        "prices, scores, options). A one line answer stays one line. No emoji, no source marks. ")
+REMOTE_SYSTEM = ("%s"
                  "When you can search the web, do it for facts that may have changed. When you cannot and "
                  "you are not sure of a fact, say so.%s")
 ROUTE = ("You sort messages for the personal assistant of one person, the user. You get the message "
@@ -524,6 +531,51 @@ def route(conf, message, before=()):
         return None
 
 
+cpu_before = [0, 0]
+
+
+def stats():
+    """The state of the board, for the chat page."""
+    def read(path):
+        try:
+            with open(path) as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    out = {}
+    times = [int(n) for n in read("/proc/stat").split("\n")[0].split()[1:]]
+    if times:
+        # The share of busy time since the call before this one.
+        busy, total = sum(times) - times[3] - times[4], sum(times)
+        if total > cpu_before[1]:
+            out["cpu"] = round(100 * (busy - cpu_before[0]) / (total - cpu_before[1]))
+        cpu_before[:] = busy, total
+    mem = dict(line.split(":") for line in read("/proc/meminfo").splitlines() if ":" in line)
+    if "MemTotal" in mem and "MemAvailable" in mem:
+        out["ram_total"] = int(mem["MemTotal"].split()[0]) // 1024
+        out["ram_used"] = out["ram_total"] - int(mem["MemAvailable"].split()[0]) // 1024
+    if read("/sys/class/thermal/thermal_zone0/temp").strip().isdigit():
+        out["temp"] = round(int(read("/sys/class/thermal/thermal_zone0/temp")) / 1000, 1)
+    try:
+        disk = os.statvfs(DIR)
+        out["disk_total"] = disk.f_blocks * disk.f_frsize // 2 ** 20
+        out["disk_used"] = out["disk_total"] - disk.f_bavail * disk.f_frsize // 2 ** 20
+    except OSError:
+        pass
+    if read("/proc/uptime"):
+        out["uptime"] = int(float(read("/proc/uptime").split()[0]))
+    for line in read("/proc/net/wireless").splitlines()[2:]:
+        out["wifi"] = int(float(line.split()[3]))
+    out["load"] = round(os.getloadavg()[0], 2)
+    out["facts"] = len(memory.facts())
+    conf = remote_settings() or []
+    names = [s["NAME"] + ":" + n for s, n in models(conf, "MODEL", "ROUTER")]
+    out["models"] = len(names)
+    out["models_ready"] = sum(1 for n in names if resting.get(n, 0) <= time.time())
+    return out
+
+
 def look_up(words):
     """What oraspi-osint finds on the web for these words. An empty list
     when it finds nothing or does not answer."""
@@ -532,6 +584,15 @@ def look_up(words):
             return [r for r in json.load(res)["results"] if r.get("text") or r.get("title")]
     except (OSError, ValueError, KeyError, TypeError):
         return []
+
+
+def pages(web):
+    """The found pages for the client to link to: one for each site."""
+    out = {}
+    for r in web:
+        if r["url"].startswith("http") and host(r["url"]) != "news.google.com":
+            out.setdefault(host(r["url"]), {"host": host(r["url"]), "url": r["url"], "title": r["title"][:120]})
+    return list(out.values())[:6]
 
 
 def host(url):
@@ -896,11 +957,12 @@ class Handler(BaseHTTPRequestHandler):
             # Closing stops the model when the reader went away.
             conn.close()
 
-    def remote(self, conf, turns, known, events, after, search):
+    def remote(self, conf, turns, known, events, after, search, rich=False):
         """Answer from the model on the internet. False when it fails before
         the answer started: the model on the board answers then. known: the
         facts that it may use. events: what the client gets before the
         answer. after: a function that gives events to send behind it.
+        rich: the client shows Markdown.
         search: words to look up on the web first, or an empty string.
         oraspi-osint does the search and the model gets what it found. When
         it finds nothing, the model gets the search tool of the service,
@@ -925,7 +987,7 @@ class Handler(BaseHTTPRequestHandler):
                       "your own. When the text holds only a part, give that part and say what is "
                       "missing. Say in a few words where a fact is from:\n" % search
                       + "\n".join("[%s] %s: %s" % (host(r["url"]), r["title"], r["text"]) for r in web))
-        msgs = [{"role": "system", "content": REMOTE_SYSTEM % now + about}]
+        msgs = [{"role": "system", "content": REMOTE_SYSTEM % (RICH if rich else PLAIN, now) + about}]
         for (r1, t1, _), (r2, t2, _) in zip(turns, turns[1:]):
             if r1 == "user" and r2 == "assistant" and digest(t2) in public:
                 msgs += [{"role": "user", "content": t1}, {"role": "assistant", "content": t2}]
@@ -949,7 +1011,8 @@ class Handler(BaseHTTPRequestHandler):
         for event in events:
             send(event)
         seen = list(dict.fromkeys(host(r["url"]) for r in web))[:4]
-        send({"sources": ["internet: " + res.model] + (["web: " + ", ".join(seen)] if seen else [])})
+        send({"sources": ["internet: " + res.model] + (["web: " + ", ".join(seen)] if seen else []),
+              "web": pages(web)})
         # Only the text of the answer is passed on, without the source marks
         # of a web search. A mark can come in parts, so an open one is held.
         answer, held = "", ""
@@ -996,7 +1059,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         seen = list(dict.fromkeys(host(r["url"]) for r in web))[:4]
-        for event in events + [{"sources": ["web: " + ", ".join(seen)]},
+        for event in events + [{"sources": ["web: " + ", ".join(seen)], "web": pages(web)},
                                {"choices": [{"index": 0, "delta": {"content": text}}]}] + (after() if after else []):
             self.wfile.write(b"data: %s\n\n" % json.dumps(event).encode())
         self.wfile.write(b'data: {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
@@ -1010,7 +1073,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def chat(self):
         turns = []
-        for m in json.loads(self.body())["messages"][-40:]:
+        req = json.loads(self.body())
+        rich = req.get("rich") is True
+        for m in req["messages"][-40:]:
             role, text = m.get("role"), m.get("content")
             if role in ("user", "assistant") and isinstance(text, str) and text.strip():
                 turns.append((role, text[:4000], m.get("time")))
@@ -1040,7 +1105,7 @@ class Handler(BaseHTTPRequestHandler):
         if sorted_ and not found and (not sorted_["personal"] or share):
             mine = memory.core() if share else []
             if self.remote(conf, turns, mine + [f for f in known if f not in mine] if share else [],
-                           events, after, sorted_["search"]):
+                           events, after, sorted_["search"], rich):
                 return
         # Without a model on the internet, a question about the world gets
         # the search results as they are: better than a guess of the small
@@ -1111,6 +1176,8 @@ class Handler(BaseHTTPRequestHandler):
                                            for f in memory.facts()], "groups": memory.groups()})
             elif self.path == "/docs":
                 self.reply(200, {"docs": docs.listing()})
+            elif self.path == "/stats":
+                self.reply(200, stats())
             elif self.path == "/limits":
                 # Seconds until each remote model that refused can be asked again.
                 self.reply(200, {"resting": {n: int(t - time.time()) for n, t in resting.items() if t > time.time()},
