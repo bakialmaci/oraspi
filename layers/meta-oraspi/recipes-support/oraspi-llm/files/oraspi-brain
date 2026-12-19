@@ -43,6 +43,8 @@ model on the board when that one found nothing or did not answer.
   GET  /feed        news and ideas for the owner, for the first screen
   POST /feed        start making them again; GET /feed shows them as they come
   GET  /story?url=  the article behind a story, to read on the page
+  GET  /starred     the answers the owner kept
+  POST /starred     {"save": {"question", "answer", "by"}} or {"remove": ID}
   GET  /saved       the stories the owner kept
   POST /saved       {"save": STORY} or {"remove": URL}
   GET  /profile     the picture of the owner that is made from the facts
@@ -104,6 +106,7 @@ NEWS = DIR + "/news.json"
 NEWS_DAYS = 3
 MAX_NEWS = 3000
 MAX_SAVED = 300
+STARRED = DIR + "/starred.json"
 # The parts of life that facts and messages are sorted into. "me" is who the
 # owner is: name, age, where they live. It is part of every conversation.
 GROUPS = ("me", "family", "work", "health", "sport", "food", "home", "life", "fun", "music", "art",
@@ -1033,6 +1036,33 @@ def save_story(story):
     return True
 
 
+def starred():
+    """The answers the owner kept, the newest first."""
+    try:
+        with open(STARRED) as f:
+            got = json.load(f)
+        return got if isinstance(got, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def star_answer(item, on):
+    """Keep an answer with its question, or let it go. Its number is made
+    from both, so the same answer is kept once."""
+    question = str(item.get("question") or "").strip()[:2000]
+    answer = str(item.get("answer") or "").strip()[:60000]
+    key = str(item.get("id") or "") if not answer else hashlib.sha256((question + "\n" + answer).encode()).hexdigest()[:16]
+    with saved_lock:
+        kept = [a for a in starred() if a.get("id") != key]
+        if on and answer:
+            kept.insert(0, {"id": key, "question": question, "answer": answer, "at": int(time.time()),
+                            "by": " ".join(str(item.get("by") or "").split())[:80]})
+        with open(STARRED + ".new", "w") as f:
+            json.dump(kept[:MAX_SAVED], f)
+        os.replace(STARRED + ".new", STARRED)
+    return key
+
+
 def drop_story(url):
     with saved_lock:
         old = saved()
@@ -1642,6 +1672,8 @@ class Handler(BaseHTTPRequestHandler):
                                            for f in memory.facts()], "groups": memory.groups()})
             elif self.path == "/docs":
                 self.reply(200, {"docs": docs.listing()})
+            elif self.path == "/starred":
+                self.reply(200, {"starred": starred()})
             elif self.path == "/saved":
                 self.reply(200, {"saved": saved()})
             elif self.path.startswith("/story?"):
@@ -1695,6 +1727,15 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(200, {"forgotten": memory.forget(req["forget"])})
                 else:
                     self.reply(400, {"error": "add, edit or forget"})
+            elif self.path == "/starred":
+                req = json.loads(self.body(200000))
+                if isinstance(req.get("save"), dict):
+                    self.reply(200, {"id": star_answer(req["save"], True), "starred": starred()})
+                elif isinstance(req.get("remove"), str):
+                    star_answer({"id": req["remove"]}, False)
+                    self.reply(200, {"starred": starred()})
+                else:
+                    self.reply(400, {"error": "save or remove"})
             elif self.path == "/saved":
                 req = json.loads(self.body(20000))
                 if isinstance(req.get("save"), dict):

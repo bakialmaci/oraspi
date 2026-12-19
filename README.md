@@ -565,8 +565,13 @@ three before it stay under **Chats**, kept in the browser. A line at the
 foot of the page shows the board live: processor, heat, memory, storage,
 ping, Wi-Fi signal and how many remote models can be asked.
 
-The header has three buttons: a new conversation, the last conversations,
-and the panel with the tabs **Memory**, **Files** and **Saved**. The colours
+**Keep** under an answer stores it on the board with its question. The star
+in the header opens the kept answers: search them, unfold one to read it,
+copy it, ask the question again or remove it.
+
+The header has four buttons: a new conversation, the last conversations,
+the kept answers, and the panel with the tabs **Memory**, **Files**,
+**Stories** and **Answers**. The colours
 of the glow behind the first screen change at every visit.
 
 The first screen is made for you:
@@ -596,12 +601,12 @@ The first screen is made for you:
   that does not answer, is filled from the shelf with stories that were not
   shown yet, so the screen stays full.
 - **Saved.** The star on a story keeps it; the kept stories are in the
-  **Saved** tab of the panel. Keeping a story also writes one fact for its
+  **Stories** tab of the panel. Keeping a story also writes one fact for its
   topic into the memory ("The user is interested in ..."), so the profile
   and the next briefing follow what you keep.
 
-The profile, the briefing, the shelf and the kept stories are files in
-`/data/brain`, beside the memory, and stay through updates.
+The profile, the briefing, the shelf, the kept stories and the kept answers
+are files in `/data/brain`, beside the memory, and stay through updates.
 
 #### Answers that know you
 

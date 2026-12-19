@@ -268,6 +268,25 @@
   .meta button { border: 0; background: none; color: var(--soft); padding: 2px 4px; border-radius: 6px;
                  display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; }
   .meta button:hover { color: var(--text); }
+  .meta button.on { color: #e3b341; }
+  .meta button.on svg { fill: currentColor; }
+  /* The answers that were kept: the question, and the answer folded under it. */
+  #starred-find { width: 100%; margin: 0 0 12px; }
+  details.kept-answer { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none;
+                        margin: 0; padding: 4px 0; }
+  .kept-answer summary { list-style: none; cursor: pointer; padding: 12px 0 10px; display: block;
+                         text-transform: none; font-weight: 400; }
+  .kept-answer summary::-webkit-details-marker { display: none; }
+  .kept-answer summary b { display: block; font: 400 17.5px/1.3 var(--serif); letter-spacing: -.012em;
+                           overflow-wrap: anywhere; }
+  .kept-answer summary small { display: block; color: var(--soft); font-size: 12.5px; margin-top: 5px;
+                               font-weight: 400; }
+  .kept-answer summary p { color: var(--soft); font-size: 14px; margin: 6px 0 0; display: -webkit-box;
+                           -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .kept-answer[open] summary p { display: none; }
+  .kept-answer[open] summary b { color: var(--accent); }
+  .kept-answer .said { font-size: 15px; padding: 0 0 4px; }
+  .kept-answer .meta { margin: 6px 0 12px; }
   .meta button svg { width: 14px; height: 14px; }
 
   footer { min-width: 0; padding: 8px max(14px, env(safe-area-inset-right)) max(22px, calc(env(safe-area-inset-bottom) + 10px))
@@ -301,7 +320,7 @@
   body.open #shade { opacity: 1; pointer-events: auto; }
   .top { display: flex; align-items: center; gap: 6px; padding: 12px 14px 0; }
   .tabs { display: flex; gap: 4px; background: var(--raised); border-radius: 12px; padding: 4px; margin-right: auto; }
-  .tabs button { border: 0; background: transparent; border-radius: 9px; padding: 6px 14px; color: var(--soft); font-size: 14px; }
+  .tabs button { border: 0; background: transparent; border-radius: 9px; padding: 6px 11px; color: var(--soft); font-size: 14px; }
   .tabs button[aria-selected=true] { background: var(--panel); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, .2); }
   .page { flex: 1; overflow-y: auto; padding: 14px 14px 18px; }
   .page[hidden] { display: none; }
@@ -410,6 +429,7 @@
   <div class="brand" id="alive" title="The board answers"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="leaf" d="M12 6.2C11.6 4 9.9 2.6 7.6 2.6c.2 2.2 1.9 3.6 4.4 3.6zm0 0c.4-2.2 2.1-3.6 4.4-3.6-.2 2.2-1.9 3.6-4.4 3.6z"/><path class="link" d="M6.6 10.2h10.8M6.6 10.2l2.7 5M17.4 10.2l-2.7 5M12 10.2l-2.7 5M12 10.2l2.7 5M9.3 15.2h5.4M9.3 15.2l2.7 5M14.7 15.2l-2.7 5"/><circle class="node" cx="6.6" cy="10.2" r="2.1"/><circle class="node" cx="12" cy="10.2" r="2.1"/><circle class="node" cx="17.4" cy="10.2" r="2.1"/><circle class="node" cx="9.3" cy="15.2" r="2.1"/><circle class="node" cx="14.7" cy="15.2" r="2.1"/><circle class="node" cx="12" cy="20.2" r="2.1"/></svg><b>oraspi</b></div>
   <button class="icon" id="fresh" type="button" title="New conversation" aria-label="New conversation"><svg><use href="#i-new"/></svg></button>
   <button class="icon" id="past" type="button" title="Your last conversations" aria-label="Your last conversations"><svg><use href="#i-chats"/></svg></button>
+  <button class="icon" id="stars" type="button" title="Answers you kept" aria-label="Answers you kept"><svg><use href="#i-star"/></svg></button>
   <button class="icon" id="know" type="button" title="Memory and files" aria-label="Memory and files"><svg><use href="#i-brain"/></svg></button>
 </header>
 
@@ -458,9 +478,15 @@
     <div class="tabs" role="tablist">
       <button type="button" role="tab" data-page="p-memory" aria-selected="true">Memory</button>
       <button type="button" role="tab" data-page="p-files" aria-selected="false">Files</button>
-      <button type="button" role="tab" data-page="p-saved" aria-selected="false">Saved</button>
+      <button type="button" role="tab" data-page="p-saved" aria-selected="false">Stories</button>
+      <button type="button" role="tab" data-page="p-starred" aria-selected="false">Answers</button>
     </div>
     <button class="round" id="close" type="button" title="Close"><svg><use href="#i-x"/></svg></button>
+  </div>
+  <div class="page" id="p-starred" hidden>
+    <p class="lead">Answers you kept with the star, the newest first.</p>
+    <input class="field" id="starred-find" type="search" autocomplete="off" placeholder="Search your kept answers">
+    <div id="starred"></div>
   </div>
   <div class="page" id="p-saved" hidden>
     <p class="lead">Stories you kept with the star. What you keep also tells me what you care about.</p>
@@ -951,7 +977,84 @@ function busy(on) {
 }
 
 // The line under an answer: what was kept, where it is from, how long it took.
-function drawMeta(turn, answer, info) {
+// Answers the owner kept with the star. The board holds them.
+let starredList = [];
+const starKey = (question, answer) => question + "\n" + answer;
+const starOf = (question, answer) => starredList.find(a => starKey(a.question, a.answer) === starKey(question.trim(), answer.trim()));
+
+async function loadStarred() {
+  try { starredList = (await (await api("starred")).json()).starred || []; } catch (e) { /* the stars stay empty */ }
+  for (const b of document.querySelectorAll(".meta button.keep")) b.sync();
+}
+
+function starButton(question, answer, by) {
+  const b = el("button", "keep");
+  b.type = "button";
+  b.append(icon("star"), "Keep");
+  b.sync = () => {
+    const on = !!starOf(question, answer);
+    b.classList.toggle("on", on);
+    b.lastChild.textContent = on ? "Kept" : "Keep";
+  };
+  b.sync();
+  b.addEventListener("click", async () => {
+    const have = starOf(question, answer);
+    try {
+      starredList = (await (await api("starred", have ? {remove: have.id} : {save: {question, answer, by}})).json()).starred || [];
+    } catch (e) { return; }
+    for (const other of document.querySelectorAll(".meta button.keep")) other.sync();
+    if (!$("p-starred").hidden) drawStarred();
+  });
+  return b;
+}
+
+function drawStarred() {
+  const box = $("starred"), want = $("starred-find").value.trim().toLowerCase();
+  box.textContent = "";
+  const list = starredList.filter(a => !want || (a.question + " " + a.answer).toLowerCase().includes(want));
+  if (!list.length) box.appendChild(el("p", "lead", starredList.length ? "Nothing fits these words."
+                                       : "Nothing kept yet. Press Keep under an answer."));
+  for (const a of list) {
+    const part = box.appendChild(el("details", "kept-answer"));
+    const head = part.appendChild(el("summary"));
+    head.appendChild(el("b", "", a.question || "An answer"));
+    head.appendChild(el("p", "", a.answer.replace(/[#*`|>_]+/g, " ").replace(/\s+/g, " ").slice(0, 220)));
+    head.appendChild(el("small", "", "kept " + ago(a.at * 1000) + (a.by ? ", written by " + a.by : "")));
+    let drawn_ = false;
+    part.addEventListener("toggle", () => {
+      if (!part.open || drawn_) return;
+      drawn_ = true;
+      render(part.appendChild(el("div", "said")), a.answer);
+      const meta = part.appendChild(el("div", "meta"));
+      const copy = meta.appendChild(el("button"));
+      copy.type = "button";
+      copy.append(icon("copy"), "Copy");
+      copy.addEventListener("click", async () => {
+        try { await navigator.clipboard.writeText(a.answer); copy.lastChild.textContent = "Copied"; }
+        catch (e) { copy.lastChild.textContent = "Select the text to copy"; }
+      });
+      const again = meta.appendChild(el("button"));
+      again.type = "button";
+      again.append(icon("arrow"), "Ask again");
+      again.addEventListener("click", () => { if (!stop && a.question) { drawer(false); ask(a.question); } });
+      const drop = meta.appendChild(el("button"));
+      drop.type = "button";
+      drop.append(icon("x"), "Remove");
+      drop.addEventListener("click", async () => {
+        try { starredList = (await (await api("starred", {remove: a.id})).json()).starred || []; } catch (e) { return; }
+        for (const other of document.querySelectorAll(".meta button.keep")) other.sync();
+        drawStarred();
+      });
+    });
+  }
+}
+
+async function showStarred() {
+  await loadStarred();
+  drawStarred();
+}
+
+function drawMeta(turn, answer, info, question) {
   const meta = turn.appendChild(el("div", "meta"));
   if (info.failed) meta.appendChild(chip(info.failed, "", "bad"));
   for (const fact of info.memorized || []) meta.appendChild(chip("Memorized: " + fact, "check", "kept"));
@@ -963,6 +1066,10 @@ function drawMeta(turn, answer, info) {
   }
   for (const w of info.web || []) meta.appendChild(chip(w.host, "link", "", w.url)).title = w.title;
   if (info.took) meta.appendChild(el("span", "", info.took));
+  if (answer && !info.failed) {
+    const by = (info.sources || []).filter(s => s.startsWith("internet: ")).map(s => s.slice(10)).join(", ");
+    meta.appendChild(starButton(question || "", answer, by));
+  }
   if (answer) {
     const copy = meta.appendChild(el("button"));
     copy.type = "button";
@@ -985,11 +1092,12 @@ function redraw() {
   hello.hidden = turns.length > 0;
   document.body.classList.toggle("talk", turns.length > 0);
   if (!turns.length) welcome();
+  let asked = "";
   for (const t of turns) {
-    if (t.role === "user") { drawUser(t.content); continue; }
+    if (t.role === "user") { asked = t.content; drawUser(t.content); continue; }
     const turn = log.appendChild(el("div", "turn ai"));
     render(turn.appendChild(el("div", "said")), t.content);
-    drawMeta(turn, t.content, t.info || {});
+    drawMeta(turn, t.content, t.info || {}, asked);
   }
   down(true);
 }
@@ -1054,7 +1162,7 @@ async function ask(msg) {
   }
   if (turns !== mine) return keepAll();
   if (answer) render(out, answer); else out.remove();
-  drawMeta(turn, answer, info);
+  drawMeta(turn, answer, info, msg);
   if (cutOff) note("The conversation got long: the oldest turns were dropped.");
   keep();
   down();
@@ -1264,7 +1372,8 @@ function addNote() {
 function tab(page) {
   for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", b.dataset.page === page);
   for (const p of document.querySelectorAll(".page")) p.hidden = p.id !== page;
-  if (page === "p-files") showFiles(); else if (page === "p-saved") showKept(); else showMemory();
+  if (page === "p-files") showFiles(); else if (page === "p-saved") showKept();
+  else if (page === "p-starred") showStarred(); else showMemory();
 }
 
 // --- The board, live, in one line at the foot of the page
@@ -1330,6 +1439,9 @@ $("new-text").addEventListener("keydown", e => { if (e.key === "Enter") { e.prev
 $("find").addEventListener("input", drawMemory);
 $("profile-make").addEventListener("click", () => showProfile(true));
 $("feed-make").addEventListener("click", remakeFeed);
+$("stars").addEventListener("click", () => drawer(true, "p-starred"));
+$("starred-find").addEventListener("input", drawStarred);
+loadStarred();
 $("saved-open").addEventListener("click", () => drawer(true, "p-saved"));
 $("fresh").addEventListener("click", fresh);
 $("past").addEventListener("click", e => { e.stopPropagation(); listChats(); });
