@@ -1,25 +1,31 @@
 #!/usr/bin/env python3
-"""Chat with the language model on a running oraspi board, or log in to it.
+"""Chat with the assistant on a running oraspi board, or log in to it.
 
     ./oraspi ai [BOARD]      chat in the terminal
     ./oraspi ai lan on|off   open or close the chat page to the local network
+    ./oraspi ai link         print the owner link for a phone or a browser
+    ./oraspi ai learn PATH   teach it a text file, or all text files of a folder
+    ./oraspi ai docs         list the files it has learned
+    ./oraspi ai unlearn NAME forget a file
     ./oraspi ssh [BOARD]     log in to the board as root
 
-BOARD is an address, for example 192.168.1.50. Without BOARD the script uses ORASPI_BOARD, then the address that worked last
-time (kept in .oraspi-board), then it looks for the board on the local
-network: hosts that answer on the SSH port like the board does are asked,
-with your SSH key, whether they are an oraspi board.
+BOARD is an address, for example 192.168.1.50. Without BOARD the script uses
+ORASPI_BOARD, then the address that worked last time (kept in .oraspi-board),
+then it looks for the board on the local network: hosts that answer on the
+SSH port like the board does are asked, with your SSH key, whether they are
+an oraspi board.
 
-The script logs in as root with your SSH key, opens a tunnel to the model
-server on the board and closes it at the end. Extra ssh options can be set in
+The script logs in as root with your SSH key, opens a tunnel to the assistant
+on the board and closes it at the end. Who comes through SSH is the owner:
+the assistant uses and fills its memory. Extra ssh options can be set in
 ORASPI_SSH_OPTS. Only the Python standard library is used.
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
+import hashlib
 import os
 import shlex
 import socket
-import ssl
 import subprocess
 import sys
 import time
@@ -32,13 +38,18 @@ except ImportError:
     pass
 
 SAVED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".oraspi-board")
-SYSTEM = "You are a helpful assistant running on a small computer. Answer briefly."
-MAX_TOKENS = 512
-HELP = """  /new      start a new conversation
-  /status   show the model, the server and the CPU temperature
-  /help     show this list
-  /exit     leave (also Ctrl+D)
-  Ctrl+C    stop the answer that is being written"""
+TEXT_FILES = (".md", ".markdown", ".txt", ".rst", ".org", ".csv", ".log")
+MAX_FILE = 300000
+
+HELP = """  /new        start a new conversation
+  /memory     show what the assistant knows about you
+  /forget N   remove fact number N
+  /docs       list the files it has learned (oraspi ai learn PATH)
+  /status     show the model, the server and the CPU temperature
+  /help       show this list
+  /exit       leave (also Ctrl+D)
+  Ctrl+C      stop the answer that is being written
+  Write "remember that ..." to keep a note as you wrote it."""
 
 COLOR = sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb"
 
@@ -106,17 +117,6 @@ def find_board():
     die("no board found on the local network. Give the address: oraspi ai BOARD")
 
 
-# The board's certificate is its own and names HOSTNAME.local, not the tunnel's
-# 127.0.0.1. The SSH tunnel already proves which board answers.
-TLS = ssl.create_default_context()
-TLS.check_hostname = False
-TLS.verify_mode = ssl.CERT_NONE
-
-
-def urlopen(req, timeout):
-    return urllib.request.urlopen(req, timeout=timeout, context=TLS)
-
-
 def board_status(board):
     """The lines of "oraspi-llm status" and the CPU temperature."""
     run = subprocess.run(
@@ -136,22 +136,21 @@ def show_status(board):
     return lines
 
 
-def open_tunnel(board, https):
+def open_tunnel(board):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    remote = 443 if https else 8080
     tunnel = subprocess.Popen(
         ssh_base(board) + ["-N", "-o", "ExitOnForwardFailure=yes",
-                           "-L", f"127.0.0.1:{port}:127.0.0.1:{remote}"],
+                           "-L", f"127.0.0.1:{port}:127.0.0.1:8081"],
         stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-    url = f"{'https' if https else 'http'}://127.0.0.1:{port}"
+    url = f"http://127.0.0.1:{port}"
     end = time.time() + 20
     while time.time() < end:
         if tunnel.poll() is not None:
             die(tunnel.stderr.read().strip() or "the SSH tunnel closed")
         try:
-            with urlopen(url + "/health", 2):
+            with urllib.request.urlopen(url + "/health", timeout=2):
                 return tunnel, url
         except (urllib.error.URLError, OSError):
             time.sleep(0.3)
@@ -161,27 +160,95 @@ def open_tunnel(board, https):
 
 def context_size(url):
     try:
-        with urlopen(url + "/props", 5) as r:
+        with urllib.request.urlopen(url + "/props", timeout=5) as r:
             return json.load(r)["default_generation_settings"]["n_ctx"]
     except (urllib.error.URLError, OSError, KeyError, ValueError):
         return 4096
 
 
+def call(url, path, body=None):
+    """One small request to the assistant. Returns the decoded answer."""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url + path, data, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.load(r)
+
+
+def show_memory(url):
+    facts = call(url, "/memory")["facts"]
+    if not facts:
+        print(dim("  Nothing yet. Tell me about yourself."))
+    for fact in facts:
+        print(f"  {fact['id']}. {fact['text']}")
+
+
+def show_docs(url):
+    listing = call(url, "/docs")["docs"]
+    if not listing:
+        print(dim("  No files yet. Teach one with: oraspi ai learn PATH"))
+    for doc in listing:
+        print(f"  {doc['name']}  ({doc['pieces']} pieces)")
+
+
+def learn(url, paths):
+    """Send text files to the board. A folder is kept in step: changed files
+    are sent again, and files that are gone from it are forgotten."""
+    known = {d["name"]: d["sha"] for d in call(url, "/docs")["docs"]}
+    sent = same = skipped = 0
+    for path in paths:
+        path = os.path.abspath(path)
+        if not os.path.exists(path):
+            die(f"{path} does not exist")
+        base = os.path.dirname(path)
+        files = [path]
+        if os.path.isdir(path):
+            files = sorted(os.path.join(d, f) for d, dirs, names in os.walk(path) for f in names
+                           if not f.startswith(".") and "/." not in d[len(base):])
+        names = []
+        for file in files:
+            name = os.path.relpath(file, base).replace(os.sep, "/")
+            try:
+                if not file.lower().endswith(TEXT_FILES) or os.path.getsize(file) > MAX_FILE:
+                    raise ValueError
+                with open(file, encoding="utf-8") as f:
+                    text = f.read()
+            except (OSError, ValueError):
+                skipped += 1
+                print(dim(f"  skipped {name} (not a text file, or over {MAX_FILE // 1000} kB)"))
+                continue
+            names.append(name)
+            if known.get(name) == hashlib.sha256(text.encode()).hexdigest():
+                same += 1
+                continue
+            got = call(url, "/docs", {"name": name, "text": text})["pieces"]
+            if got:
+                sent += 1
+                print(f"  learned {name} ({got} pieces)")
+            else:
+                print(dim(f"  skipped {name} (empty, or the index is full)"))
+        if os.path.isdir(path):
+            under = os.path.basename(path) + "/"
+            for name in call(url, "/docs", {"keep": names, "under": under})["forgotten"]:
+                print(f"  forgot {name} (no longer in the folder)")
+    print(dim(f"  {sent} learned, {same} unchanged, {skipped} skipped."))
+
+
 def ask(url, messages):
     """Print the answer while it is written. Returns (text, timings)."""
-    body = {"messages": messages, "stream": True, "max_tokens": MAX_TOKENS}
-    req = urllib.request.Request(url + "/v1/chat/completions", json.dumps(body).encode(),
+    req = urllib.request.Request(url + "/chat", json.dumps({"messages": messages}).encode(),
                                  {"Content-Type": "application/json"})
     text = ""
     timings = {}
+    sources = []
     try:
-        with urlopen(req, 600) as r:
+        with urllib.request.urlopen(req, timeout=600) as r:
             for raw in r:
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("data: ") or line == "data: [DONE]":
                     continue
                 chunk = json.loads(line[6:])
                 timings = chunk.get("timings") or timings
+                sources = chunk.get("sources") or sources
                 for choice in chunk.get("choices", []):
                     piece = choice.get("delta", {}).get("content") or ""
                     if piece:
@@ -192,6 +259,8 @@ def ask(url, messages):
         # Closing the connection stops the server's work on this answer.
         print(dim(" [stopped]"), end="")
     print()
+    if sources:
+        print(dim("  from: " + ", ".join(sources)))
     return text, timings
 
 
@@ -204,13 +273,20 @@ def remember(board):
 
 
 def main():
-    usage = "usage: oraspi ai [BOARD] | oraspi ai lan on|off | oraspi ssh [BOARD]"
+    usage = ("usage: oraspi ai [BOARD] | oraspi ai learn PATH... | oraspi ai docs | oraspi ai unlearn NAME\n"
+             "       oraspi ai lan on|off | oraspi ai link | oraspi ssh [BOARD]")
     mode, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("", [])
-    lan = None
+    lan = files = None
     if mode == "ai" and args[:1] == ["lan"]:
         if args[1:] not in (["on"], ["off"]):
             die(usage)
-        lan, args = args[1], []
+        lan, args = "lan " + args[1], []
+    elif mode == "ai" and args == ["link"]:
+        lan, args = "link", []
+    elif mode == "ai" and args[:1] in (["learn"], ["unlearn"], ["docs"]):
+        if (args[0] == "docs") != (len(args) == 1) or (args[0] == "unlearn" and len(args) != 2):
+            die(usage)
+        files, args = args, []
     if mode not in ("ai", "ssh") or len(args) > 1 or (args and args[0].startswith("-")):
         die(usage)
     board = (args[0] if args else os.environ.get("ORASPI_BOARD")) or find_board()
@@ -222,15 +298,33 @@ def main():
         opts = shlex.split(os.environ.get("ORASPI_SSH_OPTS", ""))
         os.execvp("ssh", ["ssh", *opts, f"root@{board}"])
     if lan:
-        run = subprocess.run(ssh_base(board) + [f"oraspi-llm lan {lan}"], stdin=subprocess.DEVNULL)
+        run = subprocess.run(ssh_base(board) + [f"oraspi-llm {lan}"], stdin=subprocess.DEVNULL)
         sys.exit(run.returncode)
 
-    print(paint("1", "oraspi ai") + dim("  local language model on the board"))
+    if files:
+        tunnel, url = open_tunnel(board)
+        try:
+            if files[0] == "learn":
+                learn(url, files[1:])
+            elif files[0] == "docs":
+                show_docs(url)
+            elif call(url, "/docs", {"forget": files[1]})["forgotten"]:
+                print(f"  forgot {files[1]}")
+            else:
+                die(f"no file with the name {files[1]}. See: oraspi ai docs")
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+            die(f"the assistant did not answer: {e}")
+        finally:
+            tunnel.terminate()
+        remember(board)
+        return
+
+    print(paint("1", "oraspi ai") + dim("  personal assistant on the board"))
     lines = show_status(board)
     remember(board)
     if not any(line.startswith("Server: ready") for line in lines):
         die("the model server is not ready. Send a model with scripts/model.sh, or wait for it to load.")
-    tunnel, url = open_tunnel(board, any("https://" in line for line in lines))
+    tunnel, url = open_tunnel(board)
     limit = context_size(url) * 2 // 3
     print(dim("  /help lists the commands. The first answer takes a few seconds longer."))
 
@@ -259,16 +353,37 @@ def main():
             if text == "/status":
                 show_status(board)
                 continue
+            if text == "/docs":
+                try:
+                    show_docs(url)
+                except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+                    print(f"error: {e}", file=sys.stderr)
+                continue
+            if text == "/memory" or text.startswith("/forget"):
+                number = text[7:].strip()
+                try:
+                    if text == "/memory":
+                        show_memory(url)
+                    elif not number.isdigit():
+                        print(dim("  Give the number of the fact: /forget 3"))
+                    elif call(url, "/memory", {"forget": int(number)})["forgotten"]:
+                        print(dim("  Forgotten."))
+                    else:
+                        print(dim("  There is no fact with that number."))
+                except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+                    print(f"error: {e}", file=sys.stderr)
+                continue
             if text.startswith("/"):
                 print(dim("  Unknown command. /help lists the commands."))
                 continue
 
-            history.append({"role": "user", "content": text})
+            history.append({"role": "user", "content": text,
+                            "time": time.strftime("%a %d %b %Y, %H:%M")})
             sys.stdout.write(paint("1;32", "ai> "))
             sys.stdout.flush()
             start = time.time()
             try:
-                answer, t = ask(url, [{"role": "system", "content": SYSTEM}] + history)
+                answer, t = ask(url, history)
             except (urllib.error.URLError, OSError) as e:
                 history.pop()
                 print(f"error: {e}", file=sys.stderr)

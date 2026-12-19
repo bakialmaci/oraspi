@@ -40,7 +40,7 @@ ROOTFS_POSTPROCESS_COMMAND += "oraspi_check_rootfs"
 oraspi_check_rootfs() {
     for f in /sbin/init /etc/inittab /etc/init.d/oraspi-network /usr/sbin/wpa_supplicant /usr/sbin/dropbear \
              /usr/sbin/oraspi-ota /usr/sbin/oraspi-tryboot /etc/init.d/oraspi-ota \
-             /usr/bin/llama-server /usr/sbin/oraspi-llm /usr/sbin/oraspi-datapart /sbin/mkfs.ext4; do
+             /usr/bin/llama-server /usr/sbin/oraspi-llm /usr/sbin/oraspi-brain /usr/sbin/oraspi-names /usr/sbin/oraspi-datapart /sbin/mkfs.ext4; do
         p=${IMAGE_ROOTFS}$f
         # Follow a link inside the image. Links can be absolute.
         if [ -L "$p" ]; then

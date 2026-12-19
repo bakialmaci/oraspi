@@ -13,10 +13,11 @@ Docker on Linux, macOS and Windows.**
 
 | Area | What you get |
 |---|---|
-| System | busybox init, no systemd, no udev. SSH answers about 10 s after power on. 21 MB image, 37 MB root file system, 56 MB of RAM in use. |
+| System | busybox init, no systemd, no udev. SSH answers about 10 s after power on. 26 MB image, 58 MB root file system, 56 MB of RAM in use without a model. |
 | Updates | Two systems on the card. A new build goes to the running board over SSH in about 40 s. Every file is checked by SHA-256. The new system runs once as a trial under the hardware watchdog and is kept only if it answers over SSH. Otherwise the board returns to the previous system. |
 | Security | SSH with keys only. Port 22 is the only open port by default. The boot partition is read-only. The image holds the WPA hash, not the Wi-Fi passphrase. |
-| Language model | llama.cpp runs a small model on the board, with no cloud. A home command becomes a tool call in about 3.5 s. A chat page can be opened to the local network as `https://oraspi.local`. |
+| Language model | llama.cpp runs a small model on the board, with no cloud. A home command becomes a tool call in about 3.5 s. |
+| Assistant | A chat in the terminal or at `https://oraspi.local` that knows the date and time and keeps a memory of facts about its owner. |
 | Build | One command, in Docker. Yocto 6.0 LTS and all sources are pinned by commit. The build has no warnings. |
 
 ## Contents
@@ -246,8 +247,11 @@ error: The update was not kept. The board runs the previous system.
 | `./oraspi shell` | Open a shell in the build environment, with `bitbake` and `devtool`. |
 | `./oraspi clean` | Remove the build output. Downloads and the cache are kept. |
 | `./oraspi help` | Show the list of commands. |
-| `./oraspi ai` | Chat with the language model on the board, in the terminal. |
+| `./oraspi ai` | Chat with the assistant on the board, in the terminal. |
 | `./oraspi ai lan on` | Open the chat page to the local network as `https://oraspi.local`. `off` closes it. |
+| `./oraspi ai link` | Print the owner link: a browser that opened it uses your memory. |
+| `./oraspi ai learn PATH` | Teach the assistant a text file or a folder. Run again to bring it up to date. |
+| `./oraspi ai docs` | List the learned files. `./oraspi ai unlearn NAME` removes one. |
 | `./oraspi ssh` | Log in to the board as `root`. It finds the board like `ai` does. |
 | `scripts/flash.sh` | List the removable disks (Linux). |
 | `scripts/flash.sh /dev/sdX` | Write `out/oraspi-raspberrypi3-64.wic.xz` to the card. |
@@ -279,9 +283,10 @@ kept, so it can be used in scripts.
 | `oraspi-ota status` | Show the system in each slot. |
 | `oraspi-ota rollback` | Start the system in the other slot once, as a trial. |
 | `oraspi-ota commit` | During a trial, keep the system that runs now (within 120 s of the start). |
-| `oraspi-llm status` | Show the language model, the server and the space on `/data`. |
-| `oraspi-llm lan on` | Open the model server and the chat page to the local network over HTTPS. `off` closes it. |
-| `/etc/init.d/oraspi-llm restart` | Restart the model server. `stop` frees its RAM. |
+| `oraspi-llm status` | Show the language model, the server, the memory and the space on `/data`. |
+| `oraspi-llm lan on` | Open the assistant and the model API to the local network over HTTPS. `off` closes it. |
+| `oraspi-llm link` | Print the owner link. |
+| `/etc/init.d/oraspi-llm restart` | Restart the model server and the assistant. `stop` frees their RAM. |
 | `wpa_cli status` | Show the Wi-Fi connection. |
 | `ip addr` | Show the IP addresses. |
 | `netstat -ltnup` | Show the open ports. |
@@ -298,7 +303,8 @@ of the restart to keep the other system, or the board goes back.
 The image contains [llama.cpp](https://github.com/ggml-org/llama.cpp)
 (`llama-server`, pinned by commit, built for the Cortex-A53). It serves one
 model in GGUF format with an OpenAI-compatible API. The model is not part of
-the image: you send it once.
+the image: you send it once. In front of it runs `oraspi-brain`, the
+[assistant](#the-assistant) that you chat with.
 
 ### Send a model
 
@@ -315,21 +321,22 @@ scripts/model.sh 192.168.1.23 LFM2.5-350M-QAD-Q4_0.gguf
 Sending LFM2.5-350M-QAD-Q4_0.gguf (209 MiB) to the board.
 Waiting for the server to load the model.
 Model: LFM2.5-350M-QAD-Q4_0.gguf, 209 MiB
-Server: ready on 127.0.0.1:8080, 294 MiB RAM
+Server: ready on 127.0.0.1:8081, 342 MiB RAM
+Network: closed (open it with: oraspi-llm lan on)
+Memory: 0 facts about the owner
 Data: 28.9G free of 29.1G
 Done in 83 s.
 ```
 
 The first model makes a fourth partition, `/data`, on the free space of the
-card. It is not part of a slot, so updates and rollbacks keep the model. The
-board checks the file by SHA-256 before it replaces the old model. `/data` is
-mounted read-only, except while a model is written. The server starts at every
-boot when there is a model.
+card. It is not part of a slot, so updates and rollbacks keep the model, the
+memory of the assistant and the certificate. The board checks the file by
+SHA-256 before it replaces the old model. The server starts at every boot
+when there is a model.
 
-### Use it
+### Use the model from a program
 
-The server listens on `127.0.0.1:8080` on the board only (when it is shared on
-the network, see below, it is `https://oraspi.local` instead). From your
+`llama-server` listens on `127.0.0.1:8080` on the board only. From your
 computer, open an SSH tunnel, then talk to `localhost:8080`:
 
 ```sh
@@ -354,6 +361,50 @@ The answer has `tool_calls` with `light` and
 `{"room":"kitchen","state":"off"}`. Plain questions work the same way without
 `tools`. Programs on the board use `http://127.0.0.1:8080` directly.
 
+### The assistant
+
+`oraspi-brain` (Python, standard library only) sits between you and the
+model. A model of this size only completes text, so the assistant adds what
+the model cannot do by itself:
+
+- **Date and time.** Every message carries the clock of your device, so "what
+  day is it" has a true answer.
+- **Memory.** It learns lasting facts about you from what you write (name,
+  home, job, family, likes, habits) and gives them to the model in every new
+  conversation. `remember that ...` keeps a note word for word. The memory is
+  one file, `/data/brain/memory.json`, with at most 40 facts. A fact that says
+  nearly the same as an old one replaces it. Updates keep the file.
+- **Your files.** `./oraspi ai learn PATH` sends a text file, or all text
+  files of a folder (`.md`, `.txt`, `.rst`, `.org`, `.csv`, `.log`). The board
+  cuts them into pieces of about 70 words and builds a word index (BM25). A
+  question pulls in the pieces that fit it, and the answer names the file it
+  came from. Run the command again after a change: only changed files are
+  sent, and files that are gone from the folder are forgotten. `./oraspi ai
+  docs` lists the files and `./oraspi ai unlearn NAME` removes one.
+
+The model proposes the facts, and code checks them: a fact is kept only when
+the message speaks about you and most of its words come from your message. It
+can still keep a passing remark or miss a name, so look at `/memory` now and
+then and remove mistakes with `/forget N`.
+
+Measured on a Pi 3 B+ with LFM2.5-350M:
+
+| Step | Time |
+|---|---|
+| First answer of a new conversation | 2 to 7 s |
+| Later answers in the same conversation | 3 to 6 s |
+| First answer after a new fact was learned, or after a restart | 10 to 14 s |
+| Learning from one message, in the background | 3 to 4 s |
+
+Limits, as measured with LFM2.5-350M:
+
+- Answers from your files were right for 5 of 6 test questions. The search
+  matches words, not meaning: "where did I study" does not find a piece that
+  says "education".
+- Without a file or a fact to lean on, the model invents details and
+  sometimes misses the point of a question. This is the limit of a model of
+  this size, not of the board tools.
+
 ### Chat in the terminal
 
 ```sh
@@ -361,22 +412,26 @@ The answer has `tool_calls` with `light` and
 ```
 
 ```
-oraspi ai  local language model on the board
+oraspi ai  personal assistant on the board
   Board: 192.168.1.23, CPU 48 C
   Model: LFM2.5-350M-QAD-Q4_0.gguf, 209 MiB
-  Server: ready on 127.0.0.1:8080, 293 MiB RAM
+  Server: ready on 127.0.0.1:8081, 342 MiB RAM
+  Network: closed (open it with: oraspi-llm lan on)
+  Memory: 6 facts about the owner
   Data: 28.9G free of 29.1G
   /help lists the commands. The first answer takes a few seconds longer.
 
-you> Give me one tip for a good morning.
-ai> Drink a glass of water right after you wake up.
-  12 tokens, 6.9 tokens/s, 2.4 s
+you> What is my name and where do I live?
+ai> Your name is Alex and you live in Rotterdam.
+  7 tokens, 7.1 tokens/s, 2.7 s
 ```
 
-The answer appears while the model writes it. `/new` starts a new
+The answer appears while the model writes it. `/memory` shows what the
+assistant knows about you and `/forget N` removes a fact. `/new` starts a new
 conversation, `/status` shows the board, Ctrl+C stops an answer and `/exit`
 or Ctrl+D leaves. The command opens the SSH tunnel itself and closes it at the
-end. It needs `python3` and `ssh` on your computer, not Docker.
+end. Who comes through SSH is the owner. It needs `python3` and `ssh` on your
+computer, not Docker.
 
 The command finds the board by itself. It looks on the local network for
 hosts that answer on the SSH port like the board does, and asks them with your
@@ -400,7 +455,7 @@ Network: open to the local network, https://oraspi.local (https://192.168.1.23)
 
 The board then:
 
-- serves the chat page and the API over HTTPS (TLS 1.3) on port 443,
+- serves the chat page and the model API over HTTPS (TLS 1.3) on port 443,
 - answers for its name, `oraspi.local`, by multicast DNS,
 - sends plain HTTP requests on port 80 to the HTTPS address.
 
@@ -413,10 +468,21 @@ certificate. Accept it once per device, or install `/data/tls/cert.pem` from
 the board as a trusted certificate. A certificate without a warning needs a
 public domain name that you own.
 
-There is no login: everyone on the network can use the model and the API.
-Open it only on a network you trust, and do not forward the ports to the
-internet. Requests are answered one at a time. If a device does not find
-`oraspi.local`, use the address in brackets.
+There is no login: everyone on the network can chat and use the model API.
+A visitor is a guest: the assistant does not use the memory for a guest and
+learns nothing from one. To use your memory from your own phone or browser,
+print the owner link and open it there once:
+
+```sh
+./oraspi ai link
+```
+
+The link carries a key that the browser keeps. Treat it like a password: who
+has it can read and change the memory.
+
+Open the board only on a network you trust, and do not forward the ports to
+the internet. If a device does not find `oraspi.local`, use the address in
+brackets.
 
 ### Get fast and correct answers
 
@@ -439,8 +505,9 @@ second and writes about 7 tokens per second.
 - Keep answers short. Every 7 tokens cost a second.
 - Cool the board. After a few minutes of requests the CPU was at 62 degrees
   without a heat sink, and the Pi 3 B+ slows down from 60 degrees.
-- A model this small makes mistakes. Check the tool call in your program
-  before you act on it, and do not use it for anything that must not fail.
+- A model this small makes mistakes and invents facts. Check the tool call in
+  your program before you act on it, and do not use it for anything that must
+  not fail.
 - Other GGUF models up to 600 MiB work too. A bigger model is slower by about
   its size.
 
@@ -497,9 +564,9 @@ small C program that sets the `tryboot` flag. No other package is installed.
 | SSH | dropbear, key login only. Host keys are created on the first connection. |
 | Tools | busybox (`ping`, `traceroute`, `nslookup`, `ip`, `netstat`, `wget`), `curl`, `wpa_cli`, `ssh`, `scp` |
 | Boot | No U-Boot, no splash, `boot_delay=0`, `gpu_mem=16`, kernel `quiet`. |
-| Storage | Two root file systems (slot a and b), ext4, read-write. `/boot` is mounted read-only. Logs and `/tmp` are in RAM. `/data` (the language model) is made on the rest of the card when the first model is sent. |
+| Storage | Two root file systems (slot a and b), ext4, read-write. `/boot` is mounted read-only. Logs and `/tmp` are in RAM. `/data` (the language model, the memory of the assistant, the certificate) is made on the rest of the card when the first model is sent. It is ext4 with a journal, mounted read-write. |
 | Updates | A/B over SSH with `scripts/ota.sh`, trial boot with the firmware's `tryboot` flag and the hardware watchdog, automatic return to the previous system. |
-| Language model | llama.cpp 1.2.0 (`llama-server`) as user `llm` on 127.0.0.1:8080, started at boot when `/data/model.gguf` exists. The model is read into RAM once. Shared on the network, it serves HTTPS on port 443 and `oraspi-names` answers for `oraspi.local`. |
+| Language model | llama.cpp 1.2.0 (`llama-server`) on 127.0.0.1:8080 and the assistant (`oraspi-brain`, Python 3) on 127.0.0.1:8081, both as user `llm`, started at boot when `/data/model.gguf` exists. The model is read into RAM once. Shared on the network, the assistant serves HTTPS on port 443 and `oraspi-names` answers for `oraspi.local`. |
 | Console | Serial console on GPIO 14/15, 115200 baud. |
 
 ## Security
@@ -507,10 +574,14 @@ small C program that sets the `tryboot` flag. No other package is installed.
 - SSH accepts keys only. Password login over SSH is off.
 - Only SSH (TCP port 22) accepts connections from the network. Check with
   `netstat -ltnup`. The DHCP and NTP clients only send requests.
-- The model server listens on 127.0.0.1 only and runs as its own user, not as
-  root. Reach it from another computer through an SSH tunnel. Only
-  `oraspi-llm lan on` opens it to the local network: HTTPS on port 443 with no
-  login, a redirect on port 80, and multicast DNS on UDP port 5353.
+- The model server and the assistant listen on 127.0.0.1 only and run as
+  their own user, not as root. Reach them from another computer through an SSH
+  tunnel. Only `oraspi-llm lan on` opens the assistant to the local network:
+  HTTPS on port 443 with no login, a redirect on port 80, and multicast DNS on
+  UDP port 5353.
+- The memory of the assistant stays on the board, in a directory that only
+  its user can read. On the network it is used and shown only to a browser
+  with the owner key. Guests get an assistant without memory.
 - `root` has no password on the serial console. Only someone with physical
   access to the board can use it.
 - Only the WPA hash of the Wi-Fi passphrase goes into the image. The passphrase
@@ -552,7 +623,7 @@ layers/meta-oraspi/       this project's Yocto layer
   recipes-core/images/        oraspi-image: the full package list
   recipes-core/oraspi-ota/    update tool on the board (oraspi-ota)
   recipes-support/llama-cpp/  llama-server, pinned, with one patch
-  recipes-support/oraspi-llm/ model tool on the board (oraspi-llm), /data
+  recipes-support/oraspi-llm/ model tool (oraspi-llm), assistant (oraspi-brain), /data
   recipes-connectivity/       oraspi-config (Wi-Fi, SSH key), oraspi-network
   recipes-*/ (*.bbappend)     changes to busybox, the boot scripts, dropbear,
                               wpa_supplicant, curl, config.txt, fstab and the

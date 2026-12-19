@@ -9,12 +9,10 @@ SRC_URI = "git://github.com/ggml-org/llama.cpp.git;protocol=https;nobranch=1;tag
 SRC_URI += "file://0001-chat-LFM2-mark-where-each-message-starts.patch"
 SRCREV = "7b923e60af99239b876f33c192b736623ab573cf"
 
-DEPENDS = "openssl"
-
 inherit cmake
 
 # One static llama-server for the CPU, built for the machine's tune (no
-# -march=native). No OpenMP (ggml's own thread pool). HTTPS with OpenSSL. Nothing is
+# -march=native). No OpenMP (ggml's own thread pool), no HTTPS, and nothing is
 # downloaded at build time (no prebuilt web UI, no llama-connect). The
 # "no assets available" note in log.do_compile is this: no web UI.
 EXTRA_OECMAKE = " \
@@ -29,7 +27,7 @@ EXTRA_OECMAKE = " \
     -DLLAMA_BUILD_UI=OFF \
     -DLLAMA_USE_PREBUILT_UI=OFF \
     -DLLAMA_CONNECT=OFF \
-    -DLLAMA_OPENSSL=ON \
+    -DLLAMA_OPENSSL=OFF \
     -DLLAMA_SUBPROCESS=OFF \
     -DLLAMA_TOOLS_INSTALL=OFF \
     -DLLAMA_TESTS_INSTALL=OFF \

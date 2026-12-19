@@ -21,18 +21,32 @@
 </style>
 </head>
 <body>
-<div id="log"><b>oraspi ai</b> <span class="dim"> local language model on the board
-  Type a message and press Enter. /new starts a new conversation, Esc stops an answer.
-  A small model: good for short tasks in English, often wrong about facts.</span>
+<div id="log"><b>oraspi ai</b> <span class="dim"> personal assistant on the board
+  Type a message and press Enter. /help lists the commands, Esc stops an answer.
+  A small model: good for short tasks in English. It can be wrong about facts.</span>
 </div>
 <form id="form">
   <input id="text" autocomplete="off" autofocus placeholder="Message">
   <button id="send">Send</button>
 </form>
 <script>
-const SYSTEM = "You are a helpful assistant running on a small computer. Answer briefly.";
+const HELP = "\n  /new        start a new conversation\n  /memory     show what the assistant knows about you" +
+  "\n  /forget N   remove fact number N\n  remember that ...   keep a note as you wrote it\n";
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const log = document.getElementById("log"), text = document.getElementById("text");
-let history = [], stop = null;
+let turns = [], stop = null, owner = false, key = "";
+
+// The owner link carries a key after "#". It is kept in this browser and
+// taken out of the address bar.
+try {
+  const m = location.hash.match(/^#key=([A-Za-z0-9_-]{16,64})$/);
+  if (m) {
+    localStorage.setItem("oraspi-key", m[1]);
+    window.history.replaceState(null, "", location.pathname);
+  }
+  key = localStorage.getItem("oraspi-key") || "";
+} catch (e) { /* no storage: a guest */ }
 
 function add(cls, s) {
   const e = document.createElement("span");
@@ -43,19 +57,27 @@ function add(cls, s) {
   return e;
 }
 
+function api(path, body, signal) {
+  const headers = {"Content-Type": "application/json"};
+  if (key) headers["X-Oraspi-Key"] = key;
+  return fetch(path, {method: body ? "POST" : "GET", headers, signal, body: body ? JSON.stringify(body) : undefined});
+}
+
+function now() {
+  const d = new Date(), p = n => String(n).padStart(2, "0");
+  return DAYS[d.getDay()] + " " + d.getDate() + " " + MONTHS[d.getMonth()] + " " + d.getFullYear() +
+         ", " + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+
 async function ask(msg) {
-  history.push({role: "user", content: msg});
+  turns.push({role: "user", content: msg, time: now()});
   add("you", "\nyou> "); add("", msg + "\n"); add("ai", "ai> ");
   const out = add("", "");
   const start = Date.now();
-  let answer = "", timings = null;
+  let answer = "", timings = null, sources = null;
   stop = new AbortController();
   try {
-    const res = await fetch("v1/chat/completions", {
-      method: "POST", signal: stop.signal, headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({messages: [{role: "system", content: SYSTEM}, ...history],
-                            stream: true, max_tokens: 512}),
-    });
+    const res = await api("chat", {messages: turns}, stop.signal);
     if (!res.ok) throw new Error("the server answered " + res.status);
     const reader = res.body.getReader(), dec = new TextDecoder();
     let buf = "";
@@ -69,6 +91,7 @@ async function ask(msg) {
         if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
         const chunk = JSON.parse(line.slice(6));
         timings = chunk.timings || timings;
+        sources = chunk.sources || sources;
         for (const c of chunk.choices || []) {
           const piece = (c.delta && c.delta.content) || "";
           answer += piece;
@@ -81,15 +104,32 @@ async function ask(msg) {
     add("dim", e.name === "AbortError" ? " [stopped]" : "\n  error: " + e.message);
   }
   stop = null;
-  if (answer) history.push({role: "assistant", content: answer}); else history.pop();
+  if (answer) turns.push({role: "assistant", content: answer}); else turns.pop();
+  if (sources) add("dim", "\n  from: " + sources.join(", "));
   if (timings) {
     add("dim", "\n  " + timings.predicted_n + " tokens, " + timings.predicted_per_second.toFixed(1) +
         " tokens/s, " + ((Date.now() - start) / 1000).toFixed(1) + " s\n");
     // Keep the conversation inside the model's context: drop the oldest turns.
-    if ((timings.prompt_n || 0) + (timings.cache_n || 0) + timings.predicted_n > 2700 && history.length > 2) {
-      history = history.slice(Math.floor(history.length / 4) * 2);
+    if ((timings.prompt_n || 0) + (timings.cache_n || 0) + timings.predicted_n > 2700 && turns.length > 2) {
+      turns = turns.slice(Math.floor(turns.length / 4) * 2);
       add("dim", "  The conversation got long: the oldest turns were dropped.\n");
     }
+  }
+}
+
+async function memory(forget) {
+  if (!owner) { add("dim", "\n  The memory is for the owner. Open the owner link on this device.\n"); return; }
+  try {
+    if (forget) {
+      const r = await (await api("memory", {forget})).json();
+      add("dim", r.forgotten ? "\n  Forgotten.\n" : "\n  There is no fact with that number.\n");
+      return;
+    }
+    const facts = (await (await api("memory")).json()).facts;
+    add("dim", facts.length ? "\n" + facts.map(f => "  " + f.id + ". " + f.text).join("\n") + "\n"
+                            : "\n  Nothing yet. Tell me about yourself.\n");
+  } catch (e) {
+    add("dim", "\n  error: " + e.message + "\n");
   }
 }
 
@@ -98,10 +138,21 @@ document.getElementById("form").addEventListener("submit", e => {
   const msg = text.value.trim();
   if (!msg || stop) return;
   text.value = "";
-  if (msg === "/new") { history = []; add("dim", "\n  New conversation.\n"); return; }
-  ask(msg);
+  const forget = msg.match(/^\/forget\s+(\d+)$/);
+  if (msg === "/new") { turns = []; add("dim", "\n  New conversation.\n"); }
+  else if (msg === "/help") add("dim", HELP);
+  else if (msg === "/memory") memory(0);
+  else if (forget) memory(Number(forget[1]));
+  else if (msg.startsWith("/")) add("dim", "\n  Unknown command. /help lists the commands.\n");
+  else ask(msg);
 });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && stop) stop.abort(); });
+
+api("whoami").then(r => r.json()).then(r => {
+  owner = r.owner;
+  add("dim", owner ? "  Owner: I remember what you tell me about yourself.\n"
+                   : "  Guest: nothing you write is remembered.\n");
+}).catch(() => {});
 </script>
 </body>
 </html>

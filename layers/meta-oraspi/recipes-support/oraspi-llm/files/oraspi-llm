@@ -4,18 +4,20 @@
 #
 # The model is /data/model.gguf, on partition 4 of the card. The first install
 # makes that partition over the free space after the system partitions. It is
-# not part of a slot, so updates and rollbacks keep the model. /data is
-# mounted read-only, except while a model is written.
+# not part of a slot, so updates and rollbacks keep the model, the memory of
+# the assistant (/data/brain) and the certificate (/data/tls).
 #
-# llama-server (/etc/init.d/oraspi-llm) serves the model and a chat page on
-# http://127.0.0.1:8080: use it on the board, or from another computer through
-# an SSH tunnel. "lan on" opens it to everyone on the local network, with no
-# login, as https://HOSTNAME.local (port 443). The certificate is made on the
-# board and signed by itself. The choice and the certificate are kept in
-# /data, so they stay through updates.
+# /etc/init.d/oraspi-llm starts llama-server (the model, 127.0.0.1:8080) and
+# oraspi-brain (the assistant and its chat page, 127.0.0.1:8081). Use them on
+# the board, or from another computer through an SSH tunnel. "lan on" opens
+# the assistant to the local network as https://HOSTNAME.local (port 443),
+# with a certificate made on the board and signed by itself. A visitor there
+# gets a plain assistant. Only a browser that opened the owner link ("link")
+# uses the memory.
 #
-#   status                          show the model and the server
-#   lan on|off                      open or close the server to the local network
+#   status                          show the model, the server and the memory
+#   lan on|off                      open or close the assistant to the local network
+#   link                            print the owner link for a phone or a browser
 #   install SHA256 [NAME] < MODEL   write a model, check it, restart the server
 #   mount                           mount /data if it exists (at boot)
 
@@ -40,7 +42,7 @@ mounted() {
 data_mount() {
     mounted && return 0
     [ -b $PART ] || return 1
-    mount -t ext4 -o ro,noatime $PART $DATA
+    mount -t ext4 -o noatime $PART $DATA
 }
 
 # Make partition 4 and its file system, unless they are there already. A
@@ -69,22 +71,10 @@ data_create() {
     data_mount
 }
 
-DATA_RW=
-data_rw() {
-    mount -o remount,rw $DATA
-    DATA_RW=1
-}
-
-data_ro() {
-    sync
-    mount -o remount,ro $DATA
-    DATA_RW=
-}
-
 cleanup() {
-    if [ -n "$DATA_RW" ]; then
-        rm -f $MODEL.new $DATA/model.name.new
-        data_ro
+    if mounted; then
+        rm -f $MODEL.new $DATA/model.name.new $DATA/tls/cert.pem.new
+        sync
     fi
 }
 
@@ -98,21 +88,21 @@ cmd_status() {
     pid=$(cat /run/oraspi-llm.pid 2> /dev/null || true)
     if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; then
         mib=$(awk '/^VmRSS:/ { print int($2 / 1024) }' /proc/"$pid"/status)
-        # -k: the certificate is our own, and this is the board itself.
-        url=http://127.0.0.1:8080
-        if [ -f $DATA/lan ]; then url=https://127.0.0.1:443; fi
-        if curl -kfsS -m 2 $url/health > /dev/null 2>&1; then
+        if curl -fsS -m 2 http://127.0.0.1:8081/health > /dev/null 2>&1; then
             state=ready
         else
             state="loading the model"
         fi
-        echo "Server: $state on ${url#*//}, $mib MiB RAM"
+        echo "Server: $state on 127.0.0.1:8081, $mib MiB RAM"
         if [ -f $DATA/lan ]; then
             ip=$(ip -4 -o addr show scope global | awk '{ sub("/.*", "", $4); print $4; exit }')
             echo "Network: open to the local network, https://$(hostname).local (https://${ip:-BOARD})"
         else
             echo "Network: closed (open it with: oraspi-llm lan on)"
         fi
+        n=$(grep -c '"id"' $DATA/brain/memory.json 2> /dev/null || true)
+        files=$(grep -c '"sha"' $DATA/brain/docs.json 2> /dev/null || true)
+        echo "Memory: ${n:-0} facts about the owner, ${files:-0} files"
     else
         echo "Server: stopped"
     fi
@@ -136,7 +126,6 @@ cmd_install() {
     exec 9> $LOCK
     flock -n 9 || die "another oraspi-llm command is running"
     data_create
-    data_rw
     rm -f $MODEL.new
     cat > $MODEL.new
     [ "$(dd if=$MODEL.new bs=4 count=1 2> /dev/null)" = GGUF ] || die "this is not a GGUF model file"
@@ -146,7 +135,7 @@ cmd_install() {
     sync
     mv -f $MODEL.new $MODEL
     mv -f $DATA/model.name.new $DATA/model.name
-    data_ro
+    sync
     # The lock is closed, so the server does not keep it.
     /etc/init.d/oraspi-llm restart 9>&-
 }
@@ -159,7 +148,6 @@ cmd_lan() {
     mounted && [ -f $MODEL ] || die "send a model first (scripts/model.sh)"
     exec 9> $LOCK
     flock -n 9 || die "another oraspi-llm command is running"
-    data_rw
     if [ "$1" = on ]; then
         if [ ! -f $DATA/tls/cert.pem ]; then
             # Our own certificate for the name. 825 days is the longest time
@@ -180,16 +168,25 @@ cmd_lan() {
     else
         rm -f $DATA/lan
     fi
-    data_ro
+    sync
     # The lock is closed, so the server does not keep it.
     /etc/init.d/oraspi-llm restart 9>&-
     cmd_status | grep '^Network:'
+}
+
+cmd_link() {
+    [ -f $DATA/lan ] || die "open the assistant to the network first: oraspi-llm lan on"
+    [ -f $DATA/brain/key ] || die "the assistant is not running"
+    echo "https://$(hostname).local/#key=$(cat $DATA/brain/key)"
+    echo "Open this link once on your own phone or browser: it then uses your memory." >&2
+    echo "Keep it private. Everyone else on the network gets a plain assistant." >&2
 }
 
 cmd=${1:-}
 [ $# -eq 0 ] || shift
 case "$cmd" in
 status) cmd_status ;;
+link) cmd_link ;;
 lan)
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
@@ -202,7 +199,7 @@ install)
     cmd_install "$@"
     ;;
 *)
-    echo "Usage: oraspi-llm status|lan on|off|install SHA256 [NAME]|mount" >&2
+    echo "Usage: oraspi-llm status|lan on|off|link|install SHA256 [NAME]|mount" >&2
     exit 2
     ;;
 esac

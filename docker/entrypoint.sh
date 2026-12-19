@@ -35,6 +35,8 @@ Commands (run in the build container):
 On your computer, without the container:
   ai          Chat with the language model on a running board
   ai lan on   Open the chat page as https://oraspi.local (off: close it)
+  ai link     Print the owner link, for your own phone or browser
+  ai learn P  Teach the assistant a text file or a folder (docs: list them)
   ssh         Log in to the board
 
 Flash out/oraspi-raspberrypi3-64.wic.xz with scripts/flash.sh (Linux)
