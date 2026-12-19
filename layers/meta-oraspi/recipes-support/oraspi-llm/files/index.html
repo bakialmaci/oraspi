@@ -271,22 +271,28 @@
   .meta button.on { color: #e3b341; }
   .meta button.on svg { fill: currentColor; }
   /* The answers that were kept: the question, and the answer folded under it. */
-  #starred-find { width: 100%; margin: 0 0 12px; }
-  details.kept-answer { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none;
-                        margin: 0; padding: 4px 0; }
-  .kept-answer summary { list-style: none; cursor: pointer; padding: 12px 0 10px; display: block;
+  #starred-find { width: 100%; margin: 0 0 14px; }
+  #starred { display: flex; flex-direction: column; gap: 10px; }
+  details.kept-answer { border: 1px solid var(--line); border-radius: 16px; margin: 0; padding: 0;
+                        background: color-mix(in srgb, var(--raised) 45%, transparent); overflow: hidden;
+                        transition: border-color .2s, background .2s; }
+  details.kept-answer:hover { border-color: color-mix(in srgb, var(--soft) 45%, var(--line)); }
+  details.kept-answer[open] { background: var(--bg); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+  .kept-answer summary { list-style: none; cursor: pointer; display: block; padding: 16px 18px;
                          text-transform: none; font-weight: 400; }
   .kept-answer summary::-webkit-details-marker { display: none; }
-  .kept-answer summary b { display: block; font: 400 17.5px/1.3 var(--serif); letter-spacing: -.012em;
+  .kept-answer summary b { display: block; font: 400 18px/1.3 var(--serif); letter-spacing: -.012em;
                            overflow-wrap: anywhere; }
-  .kept-answer summary small { display: block; color: var(--soft); font-size: 12.5px; margin-top: 5px;
-                               font-weight: 400; }
-  .kept-answer summary p { color: var(--soft); font-size: 14px; margin: 6px 0 0; display: -webkit-box;
-                           -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .kept-answer summary p { color: var(--soft); font-size: 14px; line-height: 1.5; margin: 7px 0 0;
+                           display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .kept-answer summary small { display: flex; align-items: center; gap: 6px; color: var(--soft); font-size: 12px;
+                               margin-top: 10px; font-weight: 400; }
+  .kept-answer summary small::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #e3b341; }
+  .kept-answer[open] summary { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
   .kept-answer[open] summary p { display: none; }
-  .kept-answer[open] summary b { color: var(--accent); }
-  .kept-answer .said { font-size: 15px; padding: 0 0 4px; }
-  .kept-answer .meta { margin: 6px 0 12px; }
+  .kept-answer .said { font-size: 15px; line-height: 1.62; padding: 16px 18px 4px; }
+  .kept-answer .said > :first-child { margin-top: 0; }
+  .kept-answer .meta { margin: 8px 0 0; padding: 10px 14px 12px; border-top: 1px solid var(--line); gap: 4px 14px; }
   .meta button svg { width: 14px; height: 14px; }
 
   footer { min-width: 0; padding: 8px max(14px, env(safe-area-inset-right)) max(22px, calc(env(safe-area-inset-bottom) + 10px))
