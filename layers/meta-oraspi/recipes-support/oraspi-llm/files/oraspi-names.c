@@ -112,32 +112,67 @@ static size_t put16(unsigned char *p, unsigned v)
     return 2;
 }
 
+/* Append a record for our name. Returns the new length. */
+static size_t record(unsigned char *r, size_t n, unsigned type, unsigned cls, unsigned ttl,
+                     const struct in_addr *me)
+{
+    memcpy(r + n, wire, wire_len);
+    n += wire_len;
+    n += put16(r + n, type);
+    n += put16(r + n, cls);
+    n += put16(r + n, 0);
+    n += put16(r + n, ttl);
+    if (type == TYPE_A) {
+        n += put16(r + n, 4);
+        memcpy(r + n, me, 4);
+        return n + 4;
+    }
+    /* NSEC: the name has an A record and nothing else (no IPv6 address). */
+    n += put16(r + n, wire_len + 3);
+    memcpy(r + n, wire, wire_len);
+    n += wire_len;
+    r[n++] = 0;
+    r[n++] = 1;
+    r[n++] = 0x40;
+    return n;
+}
+
 static void mdns(int s)
 {
-    unsigned char q[1500], r[256];
+    unsigned char q[1500], r[512];
     char qname[256];
     struct sockaddr_in from, to;
     socklen_t fl = sizeof(from);
     struct in_addr me;
     size_t off = 12, n;
-    unsigned qtype = 0, qclass = 0, want = 0, count;
+    unsigned qtype, qclass, count, want_a = 0, want_aaaa = 0, unicast = 0, first = 0;
     ssize_t len = recvfrom(s, q, sizeof(q), 0, (struct sockaddr *)&from, &fl);
 
     /* Only standard queries. */
     if (len < 12 || (q[2] & 0xf8))
         return;
+    /* One packet can ask for the IPv4 and the IPv6 address together. */
     count = q[4] << 8 | q[5];
-    for (unsigned i = 0; i < count && i < 16 && !want; i++) {
+    for (unsigned i = 0; i < count && i < 16; i++) {
         if (read_name(q, len, &off, qname, sizeof(qname)) < 0 || off + 4 > (size_t)len)
-            return;
+            break;
         qtype = q[off] << 8 | q[off + 1];
         qclass = q[off + 2] << 8 | q[off + 3];
         off += 4;
-        if (!strcmp(qname, name) && ((qclass & 0x7fff) == 1 || (qclass & 0x7fff) == 255) &&
-            (qtype == TYPE_A || qtype == TYPE_AAAA || qtype == TYPE_ANY))
-            want = 1;
+        if (strcmp(qname, name) || ((qclass & 0x7fff) != 1 && (qclass & 0x7fff) != 255))
+            continue;
+        if (qtype != TYPE_A && qtype != TYPE_AAAA && qtype != TYPE_ANY)
+            continue;
+        if (!first)
+            first = qtype;
+        if (qtype == TYPE_AAAA)
+            want_aaaa = 1;
+        else
+            want_a = 1;
+        if (qclass & 0x8000)
+            unicast = 1;
     }
-    if (!want || local_addr(&from, &me) < 0)
+    if (!first || local_addr(&from, &me) < 0)
         return;
 
     /* A sender that is not an mDNS responder gets a plain DNS answer back. */
@@ -145,46 +180,32 @@ static void mdns(int s)
     unsigned cls = legacy ? 1 : 0x8001, ttl = legacy ? 10 : 120;
 
     memset(r, 0, 12);
+    r[2] = 0x84;
+    n = 12;
     if (legacy) {
         r[0] = q[0];
         r[1] = q[1];
-    }
-    r[2] = 0x84;
-    r[5] = legacy;
-    r[7] = 1;
-    n = 12;
-    if (legacy) {
+        r[5] = 1;
         memcpy(r + n, wire, wire_len);
         n += wire_len;
-        n += put16(r + n, qtype);
+        n += put16(r + n, first);
         n += put16(r + n, 1);
+        want_a = first != TYPE_AAAA;
+        want_aaaa = !want_a;
     }
-    memcpy(r + n, wire, wire_len);
-    n += wire_len;
-    if (qtype == TYPE_AAAA) {
-        /* No IPv6 address: say that the name has only an A record. */
-        n += put16(r + n, TYPE_NSEC);
-        n += put16(r + n, cls);
-        n += put16(r + n, 0);
-        n += put16(r + n, ttl);
-        n += put16(r + n, wire_len + 3);
-        memcpy(r + n, wire, wire_len);
-        n += wire_len;
-        r[n++] = 0;
-        r[n++] = 1;
-        r[n++] = 0x40;
-    } else {
-        n += put16(r + n, TYPE_A);
-        n += put16(r + n, cls);
-        n += put16(r + n, 0);
-        n += put16(r + n, ttl);
-        n += put16(r + n, 4);
-        memcpy(r + n, &me, 4);
-        n += 4;
+    /* Answers, then the address as an extra record when only IPv6 was asked. */
+    if (want_a)
+        n = record(r, n, TYPE_A, cls, ttl, &me);
+    if (want_aaaa)
+        n = record(r, n, TYPE_NSEC, cls, ttl, &me);
+    r[7] = want_a + want_aaaa;
+    if (!want_a) {
+        n = record(r, n, TYPE_A, cls, ttl, &me);
+        r[11] = 1;
     }
 
     to = from;
-    if (!legacy && !(qclass & 0x8000)) {
+    if (!legacy && !unicast) {
         to.sin_addr.s_addr = inet_addr(MDNS_ADDR);
         to.sin_port = htons(MDNS_PORT);
         setsockopt(s, IPPROTO_IP, IP_MULTICAST_IF, &me, sizeof(me));
