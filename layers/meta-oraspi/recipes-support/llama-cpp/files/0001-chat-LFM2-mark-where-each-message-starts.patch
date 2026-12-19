@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: oraspi <oraspi@localhost>
+Subject: [PATCH] chat: LFM2: mark where each message starts
+
+The LFM2 parser did not set the message delimiters, so the server found no
+user message in the prompt. For a hybrid model (LFM2 has short convolution
+layers) the server can only go back to a saved checkpoint, and without a user
+message it saves one only at the end of the prompt. A new request with the
+same system prompt then processed the whole prompt again. Set the delimiters
+of the ChatML format that LFM2 uses, as the Qwen3-Coder parser does, so a
+checkpoint is made where the last user message starts.
+
+Upstream-Status: Pending
+---
+ common/parsers/lfm2.cpp | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/common/parsers/lfm2.cpp b/common/parsers/lfm2.cpp
+index 3ecd957..a3c9d87 100644
+--- a/common/parsers/lfm2.cpp
++++ b/common/parsers/lfm2.cpp
+@@ -46,6 +46,13 @@ common_chat_params common_chat_params_init_lfm2(const common_chat_template &
+     data.thinking_start_tag = THINK_START;
+     data.thinking_end_tags  = {THINK_END};
+ 
++    // where each message starts, so a hybrid model can reuse the cached system prompt
++    data.message_delimiters = {
++        { COMMON_CHAT_ROLE_ASSISTANT, "<|im_start|>assistant" },
++        { COMMON_CHAT_ROLE_TOOL,      "<|im_start|>tool"      },
++        { COMMON_CHAT_ROLE_USER,      "<|im_start|>user"      },
++    };
++
+     auto has_tools           = inputs.tools.is_array() && !inputs.tools.empty();
+     auto has_response_format = !inputs.json_schema.is_null() && inputs.json_schema.is_object();
+     // Gate by reasoning format and whether the template supports <think>

@@ -17,13 +17,16 @@ does not start, the board goes back to the previous one by itself.
 ## Features
 
 - **Fast.** SSH is up about 10 s after the board starts.
-- **Small.** A 16 MB image to download, 20 MB of root file system in use, 42 MB
-  of RAM in use.
+- **Small.** A 21 MB image to download, 37 MB of root file system in use, 56 MB
+  of RAM in use without a language model.
 - **Safe OTA updates.** Two systems on the card (A/B). Every file is checked by
   SHA-256. The new system starts once as a trial, guarded by the hardware
   watchdog, and is kept only when it answers over SSH. No extra packages.
 - **Secure by default.** SSH with keys only, nothing but port 22 open, a
   read-only boot partition, no Wi-Fi passphrase in the image.
+- **Local language model.** llama.cpp serves a small model on the board itself,
+  with no cloud. A home command becomes a tool call in about 3.5 s. One
+  command sends the model, and updates keep it.
 - **Easy to build.** Everything runs in Docker, with Yocto 6.0 LTS pinned by
   commit. The first build takes hours, later builds take minutes.
 - **Clean.** The build has no warnings and the boot console shows no errors.
@@ -34,6 +37,7 @@ does not start, the board goes back to the previous one by itself.
 - [Quick start](#quick-start)
 - [Step by step](#step-by-step)
 - [Command reference](#command-reference)
+- [Local language model](#local-language-model)
 - [How updates work](#how-updates-work)
 - [The system](#the-system)
 - [Security](#security)
@@ -262,6 +266,8 @@ error: The update was not kept. The board runs the previous system.
 | `scripts/ota.sh ADDRESS FILE.ota` | Send another update file. |
 | `scripts/ota.sh ADDRESS --status` | Show the system in each slot. |
 | `scripts/ota.sh ADDRESS --rollback` | Go back to the system in the other slot. |
+| `scripts/model.sh ADDRESS FILE.gguf` | Send a language model to the board and start it. |
+| `scripts/model.sh ADDRESS --status` | Show the model and the server. |
 | `docker volume rm oraspi-work` | Remove all build data, including downloads and the cache. |
 
 On Windows, `.\oraspi.cmd` takes the same commands as `./oraspi`.
@@ -283,6 +289,8 @@ kept, so it can be used in scripts.
 | `oraspi-ota status` | Show the system in each slot. |
 | `oraspi-ota rollback` | Start the system in the other slot once, as a trial. |
 | `oraspi-ota commit` | During a trial, keep the system that runs now (within 120 s of the start). |
+| `oraspi-llm status` | Show the language model, the server and the space on `/data`. |
+| `/etc/init.d/oraspi-llm restart` | Restart the model server. `stop` frees its RAM. |
 | `wpa_cli status` | Show the Wi-Fi connection. |
 | `ip addr` | Show the IP addresses. |
 | `netstat -ltnup` | Show the open ports. |
@@ -293,6 +301,92 @@ After `oraspi-ota rollback` by hand, run `oraspi-ota commit` within two minutes
 of the restart to keep the other system, or the board goes back.
 `scripts/ota.sh ADDRESS --rollback` does both steps for you.
 `oraspi-ota prepare`, `install` and `watch` are used by `ota.sh` and at boot.
+
+## Local language model
+
+The image contains [llama.cpp](https://github.com/ggml-org/llama.cpp)
+(`llama-server`, pinned by commit, built for the Cortex-A53). It serves one
+model in GGUF format with an OpenAI-compatible API. The model is not part of
+the image: you send it once.
+
+### Send a model
+
+The tested model is
+[LFM2.5-350M](https://huggingface.co/LiquidAI/LFM2.5-350M-GGUF), file
+`LFM2.5-350M-QAD-Q4_0.gguf` (209 MiB, English). Check its license before you
+use it. Download the file, then:
+
+```sh
+scripts/model.sh 192.168.1.23 LFM2.5-350M-QAD-Q4_0.gguf
+```
+
+```
+Sending LFM2.5-350M-QAD-Q4_0.gguf (209 MiB) to the board.
+Waiting for the server to load the model.
+Model: LFM2.5-350M-QAD-Q4_0.gguf, 209 MiB
+Server: ready on 127.0.0.1:8080, 294 MiB RAM
+Data: 28.9G free of 29.1G
+Done in 83 s.
+```
+
+The first model makes a fourth partition, `/data`, on the free space of the
+card. It is not part of a slot, so updates and rollbacks keep the model. The
+board checks the file by SHA-256 before it replaces the old model. `/data` is
+mounted read-only, except while a model is written. The server starts at every
+boot when there is a model.
+
+### Use it
+
+The server listens on `127.0.0.1:8080` on the board only. From your computer,
+open an SSH tunnel, then talk to `localhost:8080`:
+
+```sh
+ssh -N -L 8080:127.0.0.1:8080 root@192.168.1.23
+```
+
+```sh
+curl -s http://localhost:8080/v1/chat/completions -d '{
+  "messages": [{"role": "user", "content": "Turn off the kitchen light"}],
+  "temperature": 0, "repeat_penalty": 1.0,
+  "tools": [{"type": "function", "function": {
+    "name": "light", "description": "Turn lights on or off",
+    "parameters": {"type": "object", "properties": {
+      "room": {"type": "string", "enum": ["kitchen", "bedroom", "all"],
+               "description": "all if no room is named"},
+      "state": {"type": "string", "enum": ["on", "off"]}},
+      "required": ["room", "state"]}}}]
+}'
+```
+
+The answer has `tool_calls` with `light` and
+`{"room":"kitchen","state":"off"}`. Plain questions work the same way without
+`tools`. Programs on the board use `http://127.0.0.1:8080` directly.
+
+### Get fast and correct answers
+
+Measured on a Pi 3 B+ with LFM2.5-350M: the model reads about 33 tokens per
+second and writes about 7 tokens per second.
+
+| Task | Time |
+|---|---|
+| Home command to a tool call (8 tools, 20 test commands) | 3.5 s, 16 of 20 right |
+| The first request after a start, or with new tools | about 9 s |
+| A day plan of 76 tokens | 12 s |
+
+- Use tools, one small tool per device, with `enum` for rooms and states. This
+  is the format the model was trained on. It was clearly better in the test
+  than JSON with a schema or a grammar (8 to 10 of 20 right).
+- Keep the system prompt and the tools the same in every request. The server
+  keeps their state, so only the new user text is processed.
+- Send `"temperature": 0` and `"repeat_penalty": 1.0` for commands: the answer
+  must repeat words from the command.
+- Keep answers short. Every 7 tokens cost a second.
+- Cool the board. After a few minutes of requests the CPU was at 62 degrees
+  without a heat sink, and the Pi 3 B+ slows down from 60 degrees.
+- A model this small makes mistakes. Check the tool call in your program
+  before you act on it, and do not use it for anything that must not fail.
+- Other GGUF models up to 600 MiB work too. A bigger model is slower by about
+  its size.
 
 ## How updates work
 
@@ -347,15 +441,18 @@ small C program that sets the `tryboot` flag. No other package is installed.
 | SSH | dropbear, key login only. Host keys are created on the first connection. |
 | Tools | busybox (`ping`, `traceroute`, `nslookup`, `ip`, `netstat`, `wget`), `curl`, `wpa_cli`, `ssh`, `scp` |
 | Boot | No U-Boot, no splash, `boot_delay=0`, `gpu_mem=16`, kernel `quiet`. |
-| Storage | Two root file systems (slot a and b), ext4, read-write. `/boot` is mounted read-only. Logs and `/tmp` are in RAM. |
+| Storage | Two root file systems (slot a and b), ext4, read-write. `/boot` is mounted read-only. Logs and `/tmp` are in RAM. `/data` (the language model) is made on the rest of the card when the first model is sent. |
 | Updates | A/B over SSH with `scripts/ota.sh`, trial boot with the firmware's `tryboot` flag and the hardware watchdog, automatic return to the previous system. |
+| Language model | llama.cpp 1.2.0 (`llama-server`) as user `llm` on 127.0.0.1:8080, started at boot when `/data/model.gguf` exists. The model is read into RAM once. |
 | Console | Serial console on GPIO 14/15, 115200 baud. |
 
 ## Security
 
 - SSH accepts keys only. Password login over SSH is off.
-- Only SSH (TCP port 22) accepts connections. Check with `netstat -ltnup`. The
-  DHCP and NTP clients only send requests.
+- Only SSH (TCP port 22) accepts connections from the network. Check with
+  `netstat -ltnup`. The DHCP and NTP clients only send requests.
+- The model server listens on 127.0.0.1 only and runs as its own user, not as
+  root. Reach it from another computer through an SSH tunnel.
 - `root` has no password on the serial console. Only someone with physical
   access to the board can use it.
 - Only the WPA hash of the Wi-Fi passphrase goes into the image. The passphrase
@@ -378,6 +475,8 @@ small C program that sets the `tryboot` flag. No other package is installed.
 | `ota.sh`: "The board already runs this build" | Nothing changed since the last update. |
 | `ota.sh`: "The update was not kept" | The new system did not start or could not be reached. The board runs the previous system. Check the serial console. |
 | `ota.sh` or `ssh`: "Permission denied (publickey)" | The key in `.env` is not your default key. Use `ssh -i path/to/key` or `ORASPI_SSH_OPTS="-i path/to/key"`. |
+| `model.sh`: "the model is damaged" | The transfer was cut. Run it again: the old model was not changed. |
+| `oraspi-llm status` shows "Server: stopped" with a model | The model is too big for the RAM, or not a model llama.cpp 1.2.0 knows. Run `llama-server -m /data/model.gguf` on the board to see the error. |
 | The Pi does not show up on the network | Check the Wi-Fi name, passphrase and country code with `./oraspi configure`, then build and flash again. The serial console shows the address when there is one. |
 | The first build stops with a disk or memory error | Give Docker more disk space (about 100 GB) and memory (8 GB or more). |
 
@@ -394,12 +493,15 @@ layers/meta-oraspi/       this project's Yocto layer
   files/wic/oraspi.wks.in     SD card layout: boot partition, two root partitions
   recipes-core/images/        oraspi-image: the full package list
   recipes-core/oraspi-ota/    update tool on the board (oraspi-ota)
+  recipes-support/llama-cpp/  llama-server, pinned, with one patch
+  recipes-support/oraspi-llm/ model tool on the board (oraspi-llm), /data
   recipes-connectivity/       oraspi-config (Wi-Fi, SSH key), oraspi-network
   recipes-*/ (*.bbappend)     changes to busybox, the boot scripts, dropbear,
                               wpa_supplicant, curl, config.txt, fstab and the
                               kernel
 scripts/flash.sh          write the image to an SD card (Linux, host)
 scripts/ota.sh            update a running board over SSH (host)
+scripts/model.sh          send a language model to a running board (host)
 .env.example              settings template
 ```
 

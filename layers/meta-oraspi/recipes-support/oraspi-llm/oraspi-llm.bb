@@ -1,0 +1,34 @@
+SUMMARY = "oraspi local language model: llama-server on 127.0.0.1, model in /data"
+LICENSE = "MIT"
+LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
+
+SRC_URI = "file://oraspi-llm file://oraspi-llm.init file://oraspi-datapart.c"
+S = "${UNPACKDIR}"
+
+inherit update-rc.d useradd
+
+# Makes /data on partition 4 of the card (see oraspi-datapart.c).
+COMPATIBLE_MACHINE = "^rpi$"
+PACKAGE_ARCH = "${MACHINE_ARCH}"
+
+# The server runs as its own user, not as root.
+USERADD_PACKAGES = "${PN}"
+USERADD_PARAM:${PN} = "--system --no-create-home --home-dir /nonexistent --shell /bin/false --user-group llm"
+
+# After SSH: the model loads in the background.
+INITSCRIPT_NAME = "oraspi-llm"
+INITSCRIPT_PARAMS = "start 90 5 ."
+
+do_compile() {
+    ${CC} ${CFLAGS} ${LDFLAGS} -o oraspi-datapart ${S}/oraspi-datapart.c
+}
+
+do_install() {
+    install -D -m 0755 ${S}/oraspi-llm ${D}${sbindir}/oraspi-llm
+    install -D -m 0755 oraspi-datapart ${D}${sbindir}/oraspi-datapart
+    install -D -m 0755 ${S}/oraspi-llm.init ${D}${sysconfdir}/init.d/oraspi-llm
+    install -d -m 0755 ${D}/data
+}
+
+FILES:${PN} += "/data"
+RDEPENDS:${PN} = "llama-cpp e2fsprogs-mke2fs curl busybox"

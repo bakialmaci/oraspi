@@ -32,13 +32,15 @@ IMAGE_INSTALL = " \
     oraspi-config \
     oraspi-network \
     oraspi-ota \
+    oraspi-llm \
 "
 
 # Stop the build if a file the board needs to boot and to be reached is missing.
 ROOTFS_POSTPROCESS_COMMAND += "oraspi_check_rootfs"
 oraspi_check_rootfs() {
     for f in /sbin/init /etc/inittab /etc/init.d/oraspi-network /usr/sbin/wpa_supplicant /usr/sbin/dropbear \
-             /usr/sbin/oraspi-ota /usr/sbin/oraspi-tryboot /etc/init.d/oraspi-ota; do
+             /usr/sbin/oraspi-ota /usr/sbin/oraspi-tryboot /etc/init.d/oraspi-ota \
+             /usr/bin/llama-server /usr/sbin/oraspi-llm /usr/sbin/oraspi-datapart /sbin/mkfs.ext4; do
         p=${IMAGE_ROOTFS}$f
         # Follow a link inside the image. Links can be absolute.
         if [ -L "$p" ]; then
