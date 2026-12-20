@@ -537,6 +537,11 @@ The files are never sent. The sorting also fills the memory, on the board:
   name is ..." may change the name, a question about the news may not.
   What you wrote by hand is never replaced. What you read and ask about
   is learned apart from this, as interests.
+- **Advice that fits.** When you ask for advice or a suggestion, the
+  answer opens with what it went by: the facts and interests it used
+  ("since you like ..."), or, when nothing it knows touches the subject,
+  that it does not know your taste in it yet. Then it gives general
+  advice and asks one question to do better next time.
 - **Your own hand.** **Facts** in the panel lists every fact by group, in
   order and numbered, with the count of each group. Change a line and
   press Enter, move it to another group, remove it, search, or add a note

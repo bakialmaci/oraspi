@@ -413,6 +413,22 @@ class Docs:
 
 docs = Docs()
 KNOWN = "What you know about the user, use it when it fits the question:\n%s"
+# For a request for advice: build on what is known, and say so.
+ADVICE = ("\nA rule for advice. When the user asks for advice, a suggestion, a recommendation or a choice "
+          "(what to eat, watch, read, buy or do, where to go, how to go about something), the FIRST sentence "
+          "of your answer says what you went by, and only then comes the advice:\n"
+          "- When something you know about the user touches the subject, open with it: 'Since you like ... "
+          "and are into ..., I would go for ...'. Name the real things you used. You may conclude things "
+          "from what you know, and then say that it is your guess.\n"
+          "- When nothing you know touches the subject, open by saying so: 'I do not know your taste in "
+          "... yet, so this is general advice.' Then give good general advice, and end with one short "
+          "question whose answer would let you fit it to them.\n"
+          "Never make up a like or a habit, and never bend a fact about something else to fit.")
+ADVICE_BLIND = ("\nA rule for advice. You were given no facts about the user for this message. When the user "
+                "asks for advice, a suggestion, a recommendation or a choice, the FIRST sentence of your "
+                "answer says so: 'I do not know your taste in ... yet, so this is general advice.' Then "
+                "give good general advice, and end with one short question whose answer would let you fit "
+                "it to them. Never make up a like or a habit.")
 FROM_FILES = ("These lines are from the user's own files. They are about the user and are true:\n%s\n"
               "Answer the question in one or two sentences with what these lines say.")
 
@@ -2498,9 +2514,15 @@ class Handler(BaseHTTPRequestHandler):
         about = ""
         if known:
             about = ("\nWhat you know about the user. Use it when it makes the answer fit them better, and "
-                     "do not repeat it back. Leave out what does not belong to the question: no tips about "
-                     "their other plans. What they tell you now is kept for you, so never say that you "
-                     "cannot remember:\n" + "\n".join("- " + f["text"] for f in known))
+                     "do not repeat it back as a list. Leave out what does not belong to the question: no "
+                     "tips about their other plans. What they tell you now is kept for you, so never say "
+                     "that you cannot remember:\n" + "\n".join("- " + f["text"] for f in known))
+        if os.path.exists(SHARE):
+            liked = sorted(((b["like"], b["name"]) for a in taste.table(taste_tree()) for b in a["branches"]
+                            if b["like"] > 0.12), reverse=True)[:8]
+            if liked:
+                about += "\nWhat the user reads most lately: " + ", ".join(name for _, name in liked) + "."
+        advice = ADVICE if known or picture else ADVICE_BLIND
         if picture:
             about = ("\nThe profile of the user, made from everything you were told. For a question about "
                      "the user this is your answer: give it in order, with the links between people, places "
@@ -2517,7 +2539,7 @@ class Handler(BaseHTTPRequestHandler):
                       "part, give that part and say what is missing. Say in a few words where a fact is "
                       "from:\n" % (search, len({host(r["url"]) for r in web}))
                       + "\n".join("[%s] %s: %s" % (host(r["url"]), r["title"], r["text"]) for r in web))
-        msgs = [{"role": "system", "content": REMOTE_SYSTEM % (RICH if rich else PLAIN, now) + about}]
+        msgs = [{"role": "system", "content": REMOTE_SYSTEM % (RICH if rich else PLAIN, now) + about + advice}]
         for (r1, t1, _), (r2, t2, _) in zip(turns, turns[1:]):
             if r1 == "user" and r2 == "assistant" and digest(t2) in public:
                 msgs += [{"role": "user", "content": t1}, {"role": "assistant", "content": t2}]
