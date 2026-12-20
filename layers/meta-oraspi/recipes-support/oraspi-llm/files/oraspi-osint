@@ -12,6 +12,7 @@ Sources, all without an account or a key. The feeds and the APIs are made
 for programs. The DuckDuckGo page is made for people: it is asked only when
 a question needs it, and an answer is kept for 15 minutes.
   DuckDuckGo      web results, from its light page
+  Bing            web results and news, as feeds
   Google News     news as an RSS feed
   Wikipedia       the search of its API, with the start of each article
   OpenStreetMap   Nominatim, for places and addresses
@@ -21,7 +22,9 @@ Only the search words leave the board, never the memory or the files.
 It listens on 127.0.0.1:8082:
   GET /read?u=URL&t=TITLE   a news page as an article: {"url", "title", "site", "date", "author",
                             "image", "lead", "blocks": [{"kind", "text"}]}
-  GET /news?q=WORDS     only news, in the same form, each also with "date" and "paper"
+  GET /posts?kind=&who= what one followed account wrote lately (Bluesky, Mastodon, RSS, X)
+  GET /news?q=WORDS     only news, in the same form, each also with "date" and "paper";
+                        with &many=1 all that the sources give
   GET /search?q=WORDS   {"query", "results": [{"source", "title", "url", "text"}], "seconds"}
   GET /health           {"ok": true}
 
@@ -34,6 +37,7 @@ import json
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -43,17 +47,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 AGENT = "oraspi-assistant/1.0"
 WAIT = 4            # seconds for one source
 DEADLINE = 8        # seconds for a whole search
-MOST = 6500         # characters of text in one answer
-PAGE = 1800         # characters read from one page
+MOST = 12000        # characters of text in one answer
+PAGE = 1500         # characters read from one page
+READ = 5            # pages that are read for one search, each from another site
 KEEP = 900          # seconds an answer is kept
 
 kept = {}
 kept_lock = threading.Lock()
 
 
-def fetch(url, most=400000):
+def fetch(url, most=400000, key="", wait=WAIT):
     req = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept-Language": "en,*;q=0.5"})
-    with urllib.request.urlopen(req, timeout=WAIT) as res:
+    if key:
+        req.add_header("Authorization", "Bearer " + key)
+    with urllib.request.urlopen(req, timeout=wait) as res:
         return res.read(most)
 
 
@@ -63,11 +70,17 @@ def plain(text):
 
 
 def feed(url):
-    """The items of an RSS feed as (title, link, description, date)."""
+    """The items of an RSS or Atom feed as (title, link, description, date)."""
     out = []
-    for item in ET.fromstring(fetch(url)).iter("item"):
+    root = ET.fromstring(fetch(url))
+    for item in root.iter("item"):
         get = lambda tag: plain(item.findtext(tag) or "")
         out.append((get("title"), (item.findtext("link") or "").strip(), get("description"), get("pubDate")))
+    atom = "{http://www.w3.org/2005/Atom}"
+    for item in root.iter(atom + "entry"):
+        get = lambda tag: plain(item.findtext(atom + tag) or "")
+        link = next((l.get("href", "") for l in item.iter(atom + "link") if l.get("rel", "alternate") == "alternate"), "")
+        out.append((get("title"), link.strip(), get("summary") or get("content"), get("updated") or get("published")))
     return out
 
 
@@ -85,10 +98,56 @@ def web(query):
     return out
 
 
-def news(query):
-    url = "https://news.google.com/rss/search?hl=en&q=" + urllib.parse.quote(query)
+def bing(query):
+    """Web results from Bing, which gives them as a feed."""
+    raw = fetch("https://www.bing.com/search?format=rss&q=" + urllib.parse.quote(query))
+    out = []
+    for item in ET.fromstring(raw).iter("item"):
+        link = (item.findtext("link") or "").strip()
+        if link.startswith("http") and "bing.com" not in urllib.parse.urlparse(link).netloc:
+            out.append({"source": "web", "title": plain(item.findtext("title") or ""), "url": link,
+                        "text": plain(item.findtext("description") or "")})
+    return out[:8]
+
+
+def joined(lists):
+    """The results of several search engines as one list. A page that more
+    than one engine found, and found high, comes first: that is the first
+    check of what is said on the web."""
+    worth, first = {}, {}
+    for found in lists:
+        for rank, r in enumerate(found):
+            part = urllib.parse.urlparse(r["url"])
+            key = part.netloc.lower().removeprefix("www.") + part.path.rstrip("/")
+            worth[key] = worth.get(key, 0) + 1.0 / (rank + 2)
+            if key not in first or len(r["text"]) > len(first[key]["text"]):
+                first[key] = r
+    return [first[k] for k in sorted(worth, key=lambda k: -worth[k])]
+
+
+# Sites that give no text to a reader like this one.
+NO_TEXT = ("youtube.com", "youtu.be", "facebook.com", "instagram.com", "x.com", "twitter.com", "tiktok.com",
+           "linkedin.com", "pinterest.com")
+
+
+def to_read(found):
+    """The pages worth reading: the best ones, each from another site."""
+    out, sites = [], set()
+    for r in found:
+        site = urllib.parse.urlparse(r["url"]).netloc.lower().removeprefix("www.")
+        if site in sites or site.endswith(NO_TEXT) or r["url"].lower().endswith((".pdf", ".zip")) or not outside(r["url"]):
+            continue
+        sites.add(site)
+        out.append(r)
+    return out[:READ]
+
+
+def news(query, most=4):
+    # For a long list only the last week is asked for: without it the feed
+    # is sorted by how well it fits, and most of it is old.
+    url = "https://news.google.com/rss/search?hl=en&q=" + urllib.parse.quote(query + (" when:7d" if most > 4 else ""))
     return [{"source": "news", "title": t, "url": link, "text": date[:16], "date": date,
-             "paper": t.rpartition(" - ")[2] if " - " in t else ""} for t, link, _, date in feed(url)[:4]]
+             "paper": t.rpartition(" - ")[2] if " - " in t else ""} for t, link, _, date in feed(url)[:most]]
 
 
 def recent(date, days=10):
@@ -99,7 +158,7 @@ def recent(date, days=10):
         return True
 
 
-def headlines(query):
+def headlines(query, most=5):
     """News with the address of the paper itself and a line of text, from the
     news search of Bing: such a story can be read on the board's own page."""
     raw = fetch("https://www.bing.com/news/search?format=rss&q=" + urllib.parse.quote(query))
@@ -112,19 +171,21 @@ def headlines(query):
         if get("title") and real.startswith("http") and recent(get("pubDate")):
             out.append({"source": "news", "title": get("title"), "url": real, "text": get("description")[:400],
                         "date": get("pubDate"), "paper": paper})
-    return out[:5]
+    return out[:most]
 
 
-def newest(query):
-    """Only news on these words, the readable ones first."""
+def newest(query, many=False):
+    """Only news on these words, the readable ones first. many: all that the
+    sources give, for a reader who wants a long list."""
     query = " ".join(query.split())[:200]
-    key = "news " + query.lower()
+    key = ("many " if many else "news ") + query.lower()
     with kept_lock:
         old = kept.get(key)
         if old and time.time() - old[0] < KEEP:
             return old[1]
     start = time.time()
-    direct, other = beside([lambda: headlines(query), lambda: [n for n in news(query) if recent(n["date"])]])
+    direct, other = beside([lambda: headlines(query, 20 if many else 5),
+                             lambda: [n for n in news(query, 40 if many else 4) if recent(n["date"])]])
     results, seen = [], set()
     for r in direct + other:
         words = frozenset(re.findall(r"\w{4,}", r["title"].lower()))
@@ -136,6 +197,55 @@ def newest(query):
         with kept_lock:
             kept[key] = (time.time(), answer)
     return answer
+
+
+def posts(kind, who, since="", key=""):
+    """What one account wrote lately, the newest first, each with text, url,
+    date and the name of the writer.
+      bluesky   a handle, such as name.bsky.social: open to read, free
+      mastodon  user@server: its public feed, free
+      rss       the address of any RSS or Atom feed
+      x         a name on X. X charges for each post that is read, so this
+                needs the owner's own key, which the assistant hands over
+                with the request, and asks only for what is new since the
+                post with id `since`."""
+    who, out = who.strip().lstrip("@"), []
+    if kind == "bluesky":
+        data = json.loads(fetch("https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?limit=20"
+                                "&filter=posts_no_replies&actor=" + urllib.parse.quote(who)))
+        for item in data.get("feed", []):
+            post = item.get("post", {})
+            text = (post.get("record") or {}).get("text", "")
+            if item.get("reason") or not text:  # a repost, or a picture alone
+                continue
+            handle, key = post["author"]["handle"], post["uri"].rsplit("/", 1)[-1]
+            out.append({"id": key, "text": text, "date": post["record"].get("createdAt", ""),
+                        "name": post["author"].get("displayName") or handle,
+                        "url": "https://bsky.app/profile/%s/post/%s" % (handle, key)})
+    elif kind in ("mastodon", "rss"):
+        user, _, server = who.partition("@")
+        url = "https://%s/@%s.rss" % (server, urllib.parse.quote(user)) if kind == "mastodon" else who
+        if not outside(url):
+            raise ValueError("not an address on the internet")
+        for title, link, text, date in feed(url)[:20]:
+            if link.startswith("http") and (title or text):
+                out.append({"id": link, "title": title, "text": text, "date": date, "name": "", "url": link})
+    elif kind == "x":
+        if not key:
+            raise ValueError("no key for X is set")
+        if not re.fullmatch(r"\w{1,15}", who):
+            raise ValueError("not a name on X")
+        user = json.loads(fetch("https://api.x.com/2/users/by/username/" + who, key=key)).get("data", {})
+        if not user.get("id"):
+            raise ValueError("X does not know this name")
+        url = ("https://api.x.com/2/users/%s/tweets?max_results=5&exclude=retweets,replies&tweet.fields=created_at"
+               % user["id"]) + ("&since_id=" + since if since.isdigit() else "")
+        for post in json.loads(fetch(url, key=key)).get("data", []):
+            out.append({"id": post["id"], "text": post.get("text", ""), "date": post.get("created_at", ""),
+                        "name": user.get("name") or who, "url": "https://x.com/%s/status/%s" % (who, post["id"])})
+    else:
+        raise ValueError("unknown kind")
+    return {"posts": [dict(p, text=plain(p["text"])[:1200]) for p in out]}
 
 
 def wikipedia(query):
@@ -198,7 +308,7 @@ class Text(HTMLParser):
 def page(found, query):
     """The part of a found page that holds most of the search words: the
     best run of blocks, about PAGE characters long."""
-    raw = fetch(found["url"], 600000).decode("utf-8", "replace")
+    raw = fetch(found["url"], 600000, wait=3).decode("utf-8", "replace")
     reader = Text()
     reader.feed(raw)
     reader.cut()
@@ -378,13 +488,25 @@ def search(query):
         if old and time.time() - old[0] < KEEP:
             return old[1]
     start = time.time()
-    found, wiki, new, where = beside([lambda: web(query), lambda: wikipedia(query), lambda: news(query),
-                                    lambda: place(query)])
+    side = [[], [], []]
+
+    def others():
+        side[:] = beside([lambda: wikipedia(query), lambda: headlines(query) or news(query), lambda: place(query)])
+
+    # Two search engines at once. The pages are read as soon as the engines
+    # answered, while the other sources are still asked.
+    behind = threading.Thread(target=others, daemon=True)
+    behind.start()
+    found = joined(beside([lambda: web(query), lambda: bing(query)]))
     pages = []
     if found and time.time() - start < DEADLINE - WAIT:
-        pages = sum(beside([lambda f=f: page(f, query) for f in found[:3]]), [])
+        pages = sum(beside([lambda f=f: page(f, query) for f in to_read(found)]), [])
+    behind.join(max(0, start + DEADLINE - time.time()))
+    wiki, new, where = side
+    # A page that was read stands in place of its own short line.
+    read_ = {r["url"] for r in pages}
     results, size = [], 0
-    for r in pages + found + where + wiki + new:
+    for r in pages + where + wiki + new + [f for f in found if f["url"] not in read_]:
         r["text"] = r["text"][:PAGE]
         size += len(r["text"]) + len(r["title"])
         if size > MOST:
@@ -413,7 +535,16 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/search" and query:
             code, body = 200, search(query)
         elif url.path == "/news" and query:
-            code, body = 200, newest(query)
+            code, body = 200, newest(query, "many" in urllib.parse.parse_qs(url.query))
+        elif url.path == "/posts":
+            asked = urllib.parse.parse_qs(url.query)
+            try:
+                code, body = 200, posts(asked.get("kind", [""])[0], asked.get("who", [""])[0], asked.get("since", [""])[0],
+                                       self.headers.get("X-Key", ""))
+            except urllib.error.HTTPError as e:
+                code, body = 200, {"posts": [], "error": "the service said %d" % e.code}
+            except Exception as e:
+                code, body = 200, {"posts": [], "error": str(e)[:120] or type(e).__name__}
         elif url.path == "/read":
             asked = urllib.parse.parse_qs(url.query)
             try:

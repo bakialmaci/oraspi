@@ -605,6 +605,26 @@ The first screen is made for you:
   topics. When the shelf runs low the board searches the next branches
   behind your reading. These come as the papers wrote them, a headline and
   often a line of text; no model is asked, so scrolling costs no requests.
+- **What you care about.** The page tells the board what you do with a
+  story: that it came into view, that you stayed on it, opened it, how long
+  you read, that you went to the site, asked about it or kept it. The plus
+  and minus on a story say it outright. From this the board keeps a number
+  for every area, branch and paper. The numbers fade, with a half-life of
+  ten days, so the picture follows you and does not freeze. The stream puts
+  what you read first but stays wide: every area comes once on a page of
+  six, one liked area may come twice, and one place in six goes to a corner
+  you have seen little of, marked "new for you". The layout of areas is
+  made again twice a day and keeps the branches you read, swaps the ones
+  you scroll past and tries a new area. The **Interests** tab shows all of
+  it, with a plus and minus for each branch and a way to start again. The
+  numbers and the log of what you did stay on the board.
+- **Accounts you follow.** In the **Interests** tab you can follow accounts;
+  their posts come into the stream. Bluesky handles, Mastodon accounts
+  (`user@server`) and any RSS or Atom feed are free to read. X has no free
+  way to read posts: with a Bearer Token of your own it costs about half a
+  cent a post, so the board reads at most 5 new posts an account every 3
+  hours and stops at 150 a day. The X part is written from the documents of
+  X and was not tried with a real key.
 - **Saved.** The star on a story keeps it; the kept stories are in the
   **Stories** tab of the panel. Keeping a story also writes one fact for its
   topic into the memory ("The user is interested in ..."), so the profile
@@ -643,10 +663,11 @@ once:
 | Source | For |
 |---|---|
 | DuckDuckGo (its light page) | web results |
-| The three best pages of those results | the part that holds the search words, tables too |
+| Up to five of the best pages, each from another site | the part that holds the search words, tables too |
 | Wikipedia API | background |
 | Google News feed | news of the last days |
-| Bing News feed | news with the address of the paper, for the briefing |
+| Bing News feed | news with the address of the paper and a line of text |
+| Bing (its feed) | web results, next to DuckDuckGo |
 | OpenStreetMap (Nominatim) | places and addresses |
 
 None of them needs an account or a key. Only the search words leave the
@@ -756,11 +777,43 @@ certificate. Accept it once per device, or install `/data/tls/cert.pem` from
 the board as a trusted certificate. A certificate without a warning needs a
 public domain name that you own.
 
-There is no login. The board is a personal assistant for one person: whoever
-reaches the page uses the memory and the files, and can read and change
-them. Open it only on a network where that is fine, and do not forward the
-ports to the internet. If a device does not find `oraspi.local`, use the
+Without a lock, whoever reaches the page uses the memory and the files, and
+can read and change them. Set the lock (the **Mail** tab of the panel) to
+close that: see [The lock and your mail](#the-lock-and-your-mail). Do not
+forward the ports to the internet. If a device does not find `oraspi.local`, use the
 address in brackets.
+
+### The lock and your mail
+
+**The lock.** In the **Mail** tab you set a passphrase. From then on a
+device on the network gets nothing but the empty page until it gives the
+passphrase: no memory, no files, no stories, no mail. It stays open on that
+device for 30 days or until the board restarts. Three wrong tries make the
+next one wait, longer each time. Reaching the board through SSH
+(`oraspi ai`, a tunnel) needs no passphrase, since it needs your key.
+
+The passphrase is not kept. A key is made from it with scrypt and held in
+memory only. It seals the passwords of your mail accounts and the key for
+X on the card (a stream of HMAC-SHA256 blocks and a tag over it), so
+someone who takes the card cannot read them. After a restart the mail and
+X stay closed until you open the lock once. If you forget the passphrase,
+`oraspi-llm lock off` on the board takes the lock away together with what
+it sealed; connect the accounts again after it. The memory and the files
+are not sealed: they are kept as plain files that only the assistant's user
+can read.
+
+**Mail.** With the lock set you can connect Gmail, iCloud, Yahoo or any
+IMAP server. Gmail, iCloud and Yahoo want an app password, made in the
+security settings of the account; the board tries it and keeps it only when
+the service accepts it. Signing in with a Google or Microsoft button is not
+there: it needs an app registered with them, and Outlook.com takes no
+passwords over IMAP at all.
+
+The board shows the 25 newest messages of each inbox. It only reads: the
+inbox is opened read-only, nothing is sent, deleted or marked as read. The
+messages are held in memory for three minutes and never written to the
+card. No model sees them, not the one on the board and not one on the
+internet, and they are not used for the memory, the profile or the stream.
 
 ### Get fast and correct answers
 
@@ -861,12 +914,13 @@ small C program that sets the `tryboot` flag. No other package is installed.
 - The model server and the assistant listen on 127.0.0.1 only and run as
   their own user, not as root. Reach them from another computer through an SSH
   tunnel. Only `oraspi-llm lan on` opens the assistant to the local network:
-  HTTPS on port 443 with no login, a redirect on port 80, and multicast DNS on
+  HTTPS on port 443, with a passphrase once you set the lock, a redirect on port 80, and multicast DNS on
   UDP port 5353.
 - The memory of the assistant and the learned files stay on the board, in a
-  directory that only its user can read. The assistant has no login: after
-  `oraspi-llm lan on`, everyone on the local network can read and change
-  them through the chat page. With a remote model set up, each message goes
+  directory that only its user can read. Until you set the lock, everyone on the
+  local network can read and change them through the chat page after
+  `oraspi-llm lan on`. Mail is never given to a model and never leaves the
+  board; its passwords are sealed with the passphrase. With a remote model set up, each message goes
   to that service for sorting, and general ones for the answer. After
   `oraspi-llm share on` the facts that fit a message go with it, and all
   facts go to a remote model when the profile is made. Its API key is kept

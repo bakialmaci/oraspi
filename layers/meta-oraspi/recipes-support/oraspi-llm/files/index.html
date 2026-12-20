@@ -187,14 +187,86 @@
     #reader-foot span { display: none; }
     #reader-foot a span { display: inline; }
   }
-  #more-stories { border-top: 0; }
+  /* Under the first page the stories run on in one column, set for reading on. */
+  #more-stories { display: block; border-top: 0; }
+  #more-stories .story { padding: 24px 0 18px; }
+  #more-stories .story a.title { font-size: clamp(20.5px, 5.3vw, 23px); line-height: 1.22; letter-spacing: -.016em; margin-top: 9px; }
+  #more-stories .story p { font-size: 15.5px; line-height: 1.6; color: color-mix(in srgb, var(--text) 68%, var(--soft));
+                           display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+  #more-stories .story .foot { padding-top: 14px; }
+  .story .topic b { color: color-mix(in oklab, hsl(var(--hue, 215) 80% 62%) 78%, var(--text)); }
+  .story.read a.title { color: var(--soft); }
+  .story .foot button.star, .story .foot button.vote { margin-left: 0; color: var(--soft); width: 26px; height: 26px;
+                                                       justify-content: center; border-radius: 50%; }
+  .story .foot button.vote:hover { background: var(--raised); color: var(--text); }
+  .story .foot button.vote svg { width: 15px; height: 15px; }
+  .story .foot button.vote.on { color: var(--accent); }
+  .story .foot { gap: 6px; }
+  .story .foot button.tell { margin-left: 8px; }
+  .story.gone { transition: opacity .25s, transform .25s; opacity: 0; transform: translateX(-12px); }
+
+  /* The lock over the whole page. */
+  #lock { position: fixed; inset: 0; z-index: 9; display: grid; place-items: center; padding: 24px;
+          background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(22px);
+          -webkit-backdrop-filter: blur(22px); }
+  #lock[hidden] { display: none; }
+  #lock form { width: min(360px, 100%); display: flex; flex-direction: column; gap: 12px; text-align: center; }
+  #lock h2 { font: 400 28px/1.15 var(--serif); letter-spacing: -.02em; margin: 0; }
+  #lock p { color: var(--soft); font-size: 14.5px; margin: 0 0 6px; }
+  #lock .field { width: 100%; text-align: center; }
+  .warn { color: var(--bad); font-size: 13px; min-height: 18px; }
+  .page h3 { font: italic 400 18px/1.2 var(--serif); letter-spacing: -.01em; margin: 22px 0 6px; }
+  .page .col { display: flex; flex-direction: column; gap: 8px; padding: 4px 13px 13px; }
+  .page .col .field, .page .col select { width: 100%; }
+  .who { display: flex; align-items: center; gap: 10px; padding: 9px 2px; border-bottom: 1px solid var(--line); min-width: 0; }
+  .who div { min-width: 0; margin-right: auto; }
+  .who b { display: block; font-weight: 500; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .who small { display: block; color: var(--soft); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .who small.bad { color: var(--bad); white-space: normal; }
+  .who button { border: 0; background: transparent; color: var(--soft); width: 28px; height: 28px; border-radius: 50%;
+                display: grid; place-items: center; padding: 0; flex: none; }
+  .who button:hover { background: var(--raised); color: var(--text); }
+  .who button svg { width: 15px; height: 15px; }
+  details.mail { border-radius: 14px; margin: 0 0 8px; background: color-mix(in srgb, var(--raised) 45%, transparent); }
+  details.mail[open] { background: var(--bg); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+  details.mail summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; padding: 12px 15px;
+                         text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 14px; }
+  details.mail summary b { font-weight: 400; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  details.mail.unread summary b { font-weight: 600; color: var(--text); }
+  details.mail.unread summary b::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+                                          background: var(--accent); margin-right: 8px; vertical-align: 1px; }
+  details.mail summary time { color: var(--soft); font-size: 12px; white-space: nowrap; }
+  details.mail summary span { grid-column: 1 / -1; font: 400 15.5px/1.3 var(--serif); overflow: hidden;
+                              text-overflow: ellipsis; white-space: nowrap; }
+  details.mail[open] summary span { white-space: normal; }
+  details.mail pre { margin: 0; padding: 4px 15px 15px; white-space: pre-wrap; overflow-wrap: anywhere;
+                     font: 14.5px/1.6 var(--sans); color: color-mix(in srgb, var(--text) 80%, var(--soft)); }
+
+  /* What the owner cares about, as the board sees it. */
+  #taste .area { border: 1px solid var(--line); border-radius: 16px; margin: 0 0 10px; padding: 14px 16px 8px;
+                 background: color-mix(in srgb, var(--raised) 45%, transparent); }
+  #taste .row { display: grid; grid-template-columns: minmax(0, 1fr) 84px auto; align-items: center; gap: 10px; min-height: 34px; }
+  #taste .area > .row:first-child b { font: 400 17px/1.2 var(--serif); letter-spacing: -.01em;
+                                      color: color-mix(in oklab, hsl(var(--hue, 215) 80% 62%) 60%, var(--text)); }
+  #taste .row span { font-size: 13.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #taste .row span small { color: var(--soft); font-size: 11.5px; margin-left: 7px; }
+  #taste .bar { height: 5px; border-radius: 3px; background: var(--raised); position: relative; overflow: hidden; }
+  #taste .bar i { position: absolute; top: 0; bottom: 0; left: 50%; background: var(--accent); border-radius: 3px; }
+  #taste .bar i.no { left: auto; right: 50%; background: var(--soft); }
+  #taste .acts { display: flex; gap: 2px; }
+  #taste .acts button { width: 26px; height: 26px; border: 0; border-radius: 50%; background: transparent; color: var(--soft);
+                        display: grid; place-items: center; padding: 0; }
+  #taste .acts button:hover { background: var(--raised); color: var(--text); }
+  #taste .acts svg { width: 15px; height: 15px; }
+  @media (max-width: 600px) { #feed-when { display: none; } .part h2 { margin-right: auto; } }
+  #taste-reset { background: transparent; border: 0; color: var(--soft); font-size: 12.5px; padding: 8px 0; text-decoration: underline; }
   /* After the wide first story, a last one that stands alone takes the whole row. */
   #stories .story:last-child:nth-child(even) { grid-column: 1 / -1; }
   #feed-end { min-height: 60px; padding: 18px 0 30px; color: var(--soft); font-size: 13px; text-align: center; }
   #feed-end .stories { border-top: 0; text-align: left; }
   .stories.one { grid-template-columns: minmax(0, 1fr); }
   .stories.one .story a.title { font-size: 17px; }
-  .story .foot button.star { margin-left: 0; color: var(--soft); }
+  .story .foot button.star { color: var(--soft); }
   .story .foot button.star + button { margin-left: 0; }
   .story .foot span { margin-right: auto; }
   .story .foot button.star.on { color: #e3b341; }
@@ -330,8 +402,8 @@
   body.open #panel { transform: none; }
   body.open #shade { opacity: 1; pointer-events: auto; }
   .top { display: flex; align-items: center; gap: 6px; padding: 12px 14px 0; }
-  .tabs { display: flex; gap: 4px; background: var(--raised); border-radius: 12px; padding: 4px; margin-right: auto; }
-  .tabs button { border: 0; background: transparent; border-radius: 9px; padding: 6px 11px; color: var(--soft); font-size: 14px; }
+  .tabs { min-width: 0; overflow-x: auto; scrollbar-width: none; display: flex; gap: 4px; background: var(--raised); border-radius: 12px; padding: 4px; margin-right: auto; }
+  .tabs button { flex: none; border: 0; background: transparent; border-radius: 9px; padding: 6px 11px; color: var(--soft); font-size: 14px; }
   .tabs button[aria-selected=true] { background: var(--panel); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, .2); }
   .page { flex: 1; overflow-y: auto; padding: 14px 14px 18px; }
   .page[hidden] { display: none; }
@@ -427,6 +499,8 @@
   <symbol id="i-chats" viewBox="0 0 24 24"><path d="M12 7v5l3 2"/><circle cx="12" cy="12" r="8.500"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
   <symbol id="i-out" viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-8 8M10 6H6a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-4"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></symbol>
+  <symbol id="i-less" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></symbol>
   <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></symbol>
   <symbol id="i-again" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.2M20 4v7h-7"/></symbol>
   <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
@@ -454,6 +528,7 @@
       <div class="figures" id="figures"></div>
       <div id="briefing" hidden>
         <div class="part"><h2>For you today</h2><small id="feed-when"></small>
+          <button id="taste-open" type="button" title="What I think you care about"><svg><use href="#i-spark"/></svg>Interests</button>
           <button id="saved-open" type="button" title="Stories you kept"><svg><use href="#i-star"/></svg><span id="saved-count">Saved</span></button>
           <button id="feed-make" type="button" title="Look for news again"><svg><use href="#i-again"/></svg>Refresh</button></div>
         <div class="stories" id="stories"></div>
@@ -486,6 +561,15 @@
     <div id="reader-foot"></div>
   </article>
 </div>
+<div id="lock" hidden>
+  <form id="lock-form" autocomplete="off">
+    <h2>This is locked</h2>
+    <p id="lock-say">Give the passphrase to open your assistant on this device.</p>
+    <input class="field" id="lock-word" type="password" autocomplete="current-password" aria-label="Passphrase">
+    <button class="btn main" type="submit">Open</button>
+    <div class="warn" id="lock-error"></div>
+  </form>
+</div>
 <aside id="panel" aria-label="Memory and files">
   <div class="top">
     <div class="tabs" role="tablist">
@@ -493,8 +577,63 @@
       <button type="button" role="tab" data-page="p-files" aria-selected="false">Files</button>
       <button type="button" role="tab" data-page="p-saved" aria-selected="false">Stories</button>
       <button type="button" role="tab" data-page="p-starred" aria-selected="false">Answers</button>
+      <button type="button" role="tab" data-page="p-taste" aria-selected="false">Interests</button>
+      <button type="button" role="tab" data-page="p-mail" aria-selected="false">Mail</button>
     </div>
     <button class="round" id="close" type="button" title="Close"><svg><use href="#i-x"/></svg></button>
+  </div>
+  <div class="page" id="p-taste" hidden>
+    <p class="lead">What I think you care about. I learn it from what you open, how long you read, what you keep,
+      what you ask and what you scroll past. It fades by itself when you stop reading something, and the plus
+      and minus say it outright.</p>
+    <div id="taste"></div>
+    <button id="taste-reset" type="button">Forget what was learned and start again</button>
+    <h3>Accounts you follow</h3>
+    <p class="lead">What they post comes into your stream. Bluesky, Mastodon and RSS feeds are free to read.
+      X charges for every post that is read, so it needs your own key.</p>
+    <div id="follows"></div>
+    <div class="add" style="margin-top: 12px">
+      <select class="field" id="follow-kind" aria-label="Where">
+        <option value="bluesky">Bluesky</option><option value="mastodon">Mastodon</option>
+        <option value="rss">RSS feed</option><option value="x">X</option>
+      </select>
+      <input class="field" id="follow-who" autocomplete="off" placeholder="name.bsky.social" style="flex: 1; min-width: 0">
+      <button class="btn main" id="follow-add" type="button">Follow</button>
+    </div>
+    <div class="warn" id="follow-error"></div>
+    <details id="x-box">
+      <summary><svg><use href="#i-go"/></svg>Key for X<span id="x-state"></span></summary>
+      <div class="col">
+        <p class="lead" style="margin: 0">X has no free way to read posts. With a key of your own (a Bearer Token from
+          console.x.com) it costs about half a cent a post. I read at most 5 new posts an account every 3 hours and
+          stop at 150 a day. The key is kept sealed on the board.</p>
+        <input class="field" id="x-key" type="password" autocomplete="off" placeholder="Bearer token">
+        <button class="btn" id="x-save" type="button">Keep the key</button>
+      </div>
+    </details>
+  </div>
+  <div class="page" id="p-mail" hidden>
+    <p class="lead">Your inbox, read on the board. It is only read: nothing is sent, deleted or marked as read.
+      No model sees your mail, here or on the internet, and it is not written to the card.</p>
+    <div id="lock-box"></div>
+    <div id="mails"></div>
+    <details id="mail-box">
+      <summary><svg><use href="#i-go"/></svg>Connect an account</summary>
+      <div class="col">
+        <select class="field" id="mail-kind" aria-label="Mail service">
+          <option value="gmail">Gmail</option><option value="icloud">iCloud</option>
+          <option value="yahoo">Yahoo</option><option value="other">Other (IMAP)</option>
+        </select>
+        <input class="field" id="mail-user" type="email" autocomplete="off" placeholder="you@example.com">
+        <input class="field" id="mail-host" autocomplete="off" placeholder="imap.example.com" hidden>
+        <input class="field" id="mail-word" type="password" autocomplete="new-password" placeholder="App password">
+        <button class="btn main" id="mail-add" type="button">Connect</button>
+        <div class="warn" id="mail-error"></div>
+        <p class="lead" style="margin: 0">Gmail, iCloud and Yahoo want an app password, not your normal one: you make
+          it in the security settings of the account, after turning on 2-step sign-in. It can be taken back there at
+          any time. It is kept sealed with your passphrase.</p>
+      </div>
+    </details>
   </div>
   <div class="page" id="p-starred" hidden>
     <p class="lead">Answers you kept with the star, the newest first.</p>
@@ -561,9 +700,12 @@ function icon(name) {
   return svg;
 }
 
-function api(path, body, signal) {
-  return fetch(path, {method: body ? "POST" : "GET", headers: {"Content-Type": "application/json"}, signal,
-                      body: body ? JSON.stringify(body) : undefined});
+async function api(path, body, signal) {
+  const res = await fetch(path, {method: body ? "POST" : "GET", headers: {"Content-Type": "application/json"}, signal,
+                                 body: body ? JSON.stringify(body) : undefined});
+  // The board is locked for this browser: ask for the passphrase.
+  if (res.status === 401) { $("lock").hidden = false; $("lock-word").focus(); throw new Error("locked"); }
+  return res;
 }
 
 function now() {
@@ -694,6 +836,148 @@ async function loadMore() {
 new IntersectionObserver(seen => { if (seen.some(s => s.isIntersecting)) loadMore(); },
                          {root: $("scroll"), rootMargin: "0px 0px 500px 0px"}).observe($("feed-end"));
 
+// The picture the board has of the owner: every area and branch with how
+// much it is liked, and a plus and minus to say it outright.
+async function showTaste(change) {
+  const box = $("taste");
+  let got = {};
+  try { got = await (await api("taste", change)).json(); } catch (e) { box.textContent = "The board does not answer."; return; }
+  box.textContent = "";
+  if (!(got.areas || []).length) { box.appendChild(el("p", "lead", "Nothing yet. It fills as you read.")); return; }
+  const row = (into, area, branch, e) => {
+    const r = into.appendChild(el("div", "row"));
+    const name = r.appendChild(el(branch ? "span" : "b", "", branch || area));
+    const did = [e.read ? "read " + e.read : "", e.mins ? e.mins + " min" : ""].filter(Boolean).join(", ");
+    const say = branch ? (e.like > .25 ? "you read this" : e.like < -.15 ? "you pass this" : e.seen < 8 ? "still new" : "") : "";
+    if (did || say) name.appendChild(el("small", "", [say, did].filter(Boolean).join(" \u00b7 ")));
+    const bar = r.appendChild(el("div", "bar")).appendChild(el("i", e.like < 0 ? "no" : ""));
+    bar.style.width = Math.min(50, Math.abs(e.like) * 50) + "%";
+    const acts_ = r.appendChild(el("div", "acts"));
+    if (!branch) return;
+    for (const kind of ["less", "more"]) {
+      const b = acts_.appendChild(el("button"));
+      b.type = "button";
+      b.title = kind === "more" ? "More of this" : "Less of this";
+      b.setAttribute("aria-label", b.title);
+      b.appendChild(icon(kind));
+      b.addEventListener("click", async () => {
+        try { await api("event", {events: [{t: kind, area, topic: branch}]}); } catch (e) { /* the next press tries again */ }
+        showTaste();
+      });
+    }
+  };
+  for (const a of got.areas) {
+    const card = box.appendChild(el("div", "area"));
+    card.style.setProperty("--hue", hue(a.name));
+    row(card, a.name, "", a);
+    for (const b of a.branches) row(card, a.name, b.name, b);
+  }
+}
+
+// The accounts whose posts come into the stream.
+const WHO_HINT = {bluesky: "name.bsky.social", mastodon: "user@mastodon.social", rss: "https://example.com/feed.xml", x: "name"};
+async function showFollows(change) {
+  let got = {};
+  try { got = await (await api("follow", change)).json(); } catch (e) { return; }
+  $("follow-error").textContent = got.error || "";
+  if (change && !got.error) { $("follow-who").value = ""; $("x-key").value = ""; }
+  $("x-state").textContent = got.x.set ? "set, " + got.x.read + " of " + got.x.most + " posts today" : "not set";
+  const box = $("follows");
+  box.textContent = "";
+  for (const one of got.who || []) {
+    const row = box.appendChild(el("div", "who")), said = row.appendChild(el("div"));
+    said.appendChild(el("b", "", one.name || one.who));
+    said.appendChild(el("small", one.error ? "bad" : "", one.error || one.who + ", " +
+      {bluesky: "Bluesky", mastodon: "Mastodon", rss: "feed", x: "X"}[one.kind] + (one.at ? ", read " + ago(one.at * 1000) : "")));
+    const drop = row.appendChild(el("button"));
+    drop.type = "button";
+    drop.title = "Stop following";
+    drop.setAttribute("aria-label", "Stop following " + one.who);
+    drop.appendChild(icon("x"));
+    drop.addEventListener("click", () => showFollows({remove: one.who}));
+  }
+}
+
+// The lock and the mail. The passphrase and the passwords go to the board
+// and nowhere else; the page keeps none of them.
+async function showLock(change) {
+  let got = {};
+  try { got = await (await fetch("lock", change ? {method: "POST", body: JSON.stringify(change)} : {})).json(); } catch (e) { return {}; }
+  const box = $("lock-box");
+  box.textContent = "";
+  const form = box.appendChild(el("details"));
+  form.open = !got.set;
+  const head = form.appendChild(el("summary"));
+  head.appendChild(icon("go"));
+  head.appendChild(document.createTextNode(got.set ? "The lock is set" : "Set a lock first"));
+  const col = form.appendChild(el("div", "col"));
+  col.appendChild(el("p", "lead", got.set
+    ? "Every new device has to give the passphrase before it sees anything of yours. Passwords are sealed with it."
+    : "Choose a passphrase. After that every device has to give it before it sees your memory, files or mail, " +
+      "and the passwords of your mail are sealed with it. Do not lose it: without it the accounts must be connected again."))
+    .style.margin = "0";
+  const field = (hint, kind) => {
+    const f = col.appendChild(el("input", "field"));
+    f.type = "password";
+    f.autocomplete = kind;
+    f.placeholder = hint;
+    return f;
+  };
+  const old = got.set ? field("The passphrase now", "current-password") : null;
+  const word = field(got.set ? "A new passphrase" : "Passphrase, 8 characters or more", "new-password");
+  const go = col.appendChild(el("button", "btn main", got.set ? "Change it" : "Set the lock"));
+  go.type = "button";
+  const warn = col.appendChild(el("div", "warn", got.error || ""));
+  go.addEventListener("click", async () => {
+    const done = await showLock({set: word.value, old: old ? old.value : ""});
+    if (!done.error) showMail();
+  });
+  if (got.set) {
+    const shut = col.appendChild(el("button", "btn", "Lock this browser now"));
+    shut.type = "button";
+    shut.addEventListener("click", async () => { await showLock({close: true}); location.reload(); });
+  }
+  return got;
+}
+
+async function showMail(change, fresh) {
+  const lock = await showLock();
+  const box = $("mails");
+  $("mail-box").hidden = !lock.set;
+  if (!lock.set) { box.textContent = ""; return; }
+  if (!box.firstChild) box.appendChild(el("p", "lead", "Reading your mail..."));
+  let got = {};
+  try { got = await (await api("mail" + (fresh ? "?fresh=1" : ""), change)).json(); } catch (e) { return; }
+  $("mail-error").textContent = got.error || "";
+  if (change && got.error) return;
+  if (change) { $("mail-word").value = ""; $("mail-user").value = ""; $("mail-box").open = false; }
+  box.textContent = "";
+  for (const account of got.accounts || []) {
+    const row = box.appendChild(el("div", "who")), said = row.appendChild(el("div"));
+    said.appendChild(el("b", "", account.user));
+    const unread = account.mails.filter(m => m.unread).length;
+    said.appendChild(el("small", account.error ? "bad" : "", account.error || account.mails.length + " newest, " + unread + " not read yet"));
+    for (const [name, label, run] of [["again", "Read again", () => showMail(null, true)],
+                                      ["x", "Disconnect " + account.user, () => showMail({remove: account.name})]]) {
+      const b = row.appendChild(el("button"));
+      b.type = "button";
+      b.title = label;
+      b.setAttribute("aria-label", label);
+      b.appendChild(icon(name));
+      b.addEventListener("click", run);
+    }
+    for (const m of account.mails) {
+      const card = box.appendChild(el("details", "mail" + (m.unread ? " unread" : "")));
+      const head = card.appendChild(el("summary"));
+      head.appendChild(el("b", "", m.from || m.address));
+      head.appendChild(el("time", "", m.at ? ago(m.at * 1000) : ""));
+      head.appendChild(el("span", "", m.subject || "(no subject)"));
+      card.appendChild(el("pre", "", m.text || "This message has no text to show."));
+    }
+  }
+  if (!(got.accounts || []).length) box.appendChild(el("p", "lead", "No account is connected yet."));
+}
+
 async function remakeFeed() {
   if (watching) return;
   resetMore();
@@ -721,25 +1005,84 @@ async function star(story, button) {
   if (!$("p-saved").hidden) drawKept();
 }
 
+// What the owner does with stories goes to the board, which learns from it
+// what to show. Nothing of it leaves the board.
+const acts = [];
+function act(t, story, secs) {
+  acts.push({t, area: story.area || "", topic: story.topic || "", host: story.host || "", title: story.title || "",
+             url: story.url || "", secs: secs || 0});
+  if (acts.length >= 40) sendActs();
+}
+function sendActs(leaving) {
+  if (!acts.length) return;
+  const body = JSON.stringify({events: acts.splice(0)});
+  if (leaving === true && navigator.sendBeacon) navigator.sendBeacon("event", body);
+  else fetch("event", {method: "POST", body, keepalive: true}).catch(() => {});
+}
+setInterval(sendActs, 4000);
+addEventListener("pagehide", () => sendActs(true));
+document.addEventListener("visibilitychange", () => { if (document.hidden) sendActs(true); });
+
+// A story that came into view was shown; one that stays in view was looked at.
+const stays = new Map(), counted = new Set(), opened = new Set();
+const watcher = new IntersectionObserver(list => {
+  for (const s of list) {
+    const card = s.target, story = card.story;
+    if (s.isIntersecting) {
+      if (!counted.has("s" + story.url)) { counted.add("s" + story.url); act("shown", story); }
+      if (!counted.has("l" + story.url)) stays.set(card, setTimeout(() => {
+        if (document.hidden || !$("reader").hidden) return;
+        counted.add("l" + story.url);
+        act("linger", story);
+      }, 5000));
+    } else { clearTimeout(stays.get(card)); stays.delete(card); }
+  }
+}, {root: $("scroll"), threshold: 0.8});
+
+// A colour for each area, the same every time, so the eye finds its subjects.
+function hue(name) {
+  let n = 7;
+  for (const c of name || "") n = (n * 31 + c.charCodeAt(0)) % 360;
+  return n;
+}
+
 function storyCard(story, lead) {
-  const card = el("article", "story" + (lead ? " lead" : ""));
+  const card = el("article", "story" + (lead ? " lead" : "") + (opened.has(story.url) ? " read" : ""));
+  card.story = story;
+  card.style.setProperty("--hue", hue(story.area));
+  watcher.observe(card);
   const topic = card.appendChild(el("div", "topic"));
   if (story.area) topic.appendChild(el("b", "", story.area));
   topic.appendChild(el("span", "", story.topic));
-  if (story.new) topic.appendChild(el("i", "", "new"));
+  if (story.new || story.why) topic.appendChild(el("i", "", story.why || "new"));
   const title = card.appendChild(el("a", "title", story.title));
   if (/^https?:\/\//.test(story.url)) title.href = story.url;
   title.target = "_blank";
   title.rel = "noopener noreferrer";
   // A plain press opens the story here; with a key held, the site in a tab.
   title.addEventListener("click", e => {
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) { act("site", story); return; }
     e.preventDefault();
+    card.classList.add("read");
     readStory(story);
   });
   if (story.summary) card.appendChild(el("p", "", story.summary));
   const foot = card.appendChild(el("div", "foot"));
-  foot.appendChild(el("span", "", story.host));
+  const at = Date.parse(story.date || "");
+  foot.appendChild(el("span", "", story.host + (at && Date.now() - at < 30 * 86400000 ? " \u00b7 " + ago(at) : "")));
+  const vote = (kind, label, then) => {
+    const b = foot.appendChild(el("button", "vote"));
+    b.type = "button";
+    b.title = label;
+    b.setAttribute("aria-label", label);
+    b.appendChild(icon(kind));
+    b.addEventListener("click", () => { act(kind, story); sendActs(); then(b); });
+  };
+  vote("less", "Less like this", () => {
+    card.classList.add("gone");
+    setTimeout(() => card.remove(), 260);
+  });
+  vote("more", "More like this", b => b.classList.add("on"));
   const keep_ = foot.appendChild(el("button", "star" + (isKept(story.url) ? " on" : "")));
   keep_.type = "button";
   keep_.title = "Keep this story";
@@ -747,11 +1090,12 @@ function storyCard(story, lead) {
   keep_.dataset.url = story.url;
   keep_.appendChild(icon("star"));
   keep_.addEventListener("click", () => star(story, keep_));
-  const more = foot.appendChild(el("button", "", "Tell me more"));
+  const more = foot.appendChild(el("button", "tell", "Tell me more"));
   more.type = "button";
   more.appendChild(icon("arrow"));
   more.addEventListener("click", () => {
     if (stop) return;
+    act("ask", story);
     drawer(false);
     ask("Tell me more about this: " + story.title);
   });
@@ -768,13 +1112,26 @@ function when(stamp) {
   return d.getDate() + " " + LONG_MONTHS[d.getMonth()] + " " + d.getFullYear() + clock;
 }
 
+// How long a story was open and in front, in seconds: that says more than the press.
+let read = null;
+setInterval(() => { if (read && !document.hidden) read.secs++; }, 1000);
+
 function closeReader() {
   reading++;
   $("reader").hidden = true;
+  if (read) {
+    if (read.secs < 4) act("bounce", read.story); else act("read", read.story, read.secs);
+    read = null;
+    sendActs();
+  }
 }
 
 async function readStory(story) {
   const mine = ++reading, body = $("reader-body"), foot = $("reader-foot");
+  if (read) closeReader();
+  read = {story, secs: 0};
+  opened.add(story.url);
+  act("open", story);
   $("reader").hidden = false;
   body.textContent = "";
   body.scrollTop = 0;
@@ -801,6 +1158,7 @@ async function readStory(story) {
   more.appendChild(el("span", "", "Ask about it"));
   more.addEventListener("click", () => {
     if (stop) return;
+    act("ask", story);
     closeReader();
     drawer(false);
     ask("Tell me more about this: " + story.title);
@@ -809,11 +1167,15 @@ async function readStory(story) {
   site.href = /^https?:\/\//.test(story.url) ? story.url : "#";
   site.target = "_blank";
   site.rel = "noopener noreferrer";
+  site.addEventListener("click", () => act("site", story));
   site.appendChild(el("span", "", "Open the site"));
   site.appendChild(icon("out"));
 
   let page = {};
-  try { page = await (await api("story?url=" + encodeURIComponent(story.url))).json(); } catch (e) { page = {error: e.message}; }
+  const post = story.source === "post";
+  site.lastChild.previousSibling.textContent = post ? "Open the post" : "Open the site";
+  if (post) page = {blocks: [], lead: story.summary || story.title, site: story.host};
+  else try { page = await (await api("story?url=" + encodeURIComponent(story.url))).json(); } catch (e) { page = {error: e.message}; }
   if (mine !== reading) return;
   text.className = "text";
   text.textContent = "";
@@ -841,7 +1203,7 @@ async function readStory(story) {
     list = null;
     text.appendChild(el(b.kind === "h" ? "h2" : b.kind === "quote" ? "blockquote" : "p", "", b.text));
   }
-  if (words < 60) text.appendChild(el("p", "note", page.error
+  if (words < 60 && !post) text.appendChild(el("p", "note", page.error
     ? "This page could not be read here (" + page.error + "). Open the site to read it."
     : "The site gives little text to read here. Open the site for the whole story."));
 }
@@ -1431,7 +1793,8 @@ function tab(page) {
   for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", b.dataset.page === page);
   for (const p of document.querySelectorAll(".page")) p.hidden = p.id !== page;
   if (page === "p-files") showFiles(); else if (page === "p-saved") showKept();
-  else if (page === "p-starred") showStarred(); else showMemory();
+  else if (page === "p-starred") showStarred(); else if (page === "p-taste") { showTaste(); showFollows(); }
+  else if (page === "p-mail") showMail(); else showMemory();
 }
 
 // --- The board, live, in one line at the foot of the page
@@ -1490,6 +1853,23 @@ function drawer(on, page) {
 
 $("know").addEventListener("click", () => drawer(!document.body.classList.contains("open")));
 $("close").addEventListener("click", () => drawer(false));
+$("taste-open").addEventListener("click", () => drawer(true, "p-taste"));
+$("follow-kind").addEventListener("change", () => { $("follow-who").placeholder = WHO_HINT[$("follow-kind").value]; });
+$("follow-add").addEventListener("click", () => showFollows({add: {kind: $("follow-kind").value, who: $("follow-who").value}}));
+$("follow-who").addEventListener("keydown", e => { if (e.key === "Enter") $("follow-add").click(); });
+$("x-save").addEventListener("click", () => showFollows({x_key: $("x-key").value}));
+$("mail-kind").addEventListener("change", () => { $("mail-host").hidden = $("mail-kind").value !== "other"; });
+$("mail-add").addEventListener("click", () => showMail({add: {kind: $("mail-kind").value, user: $("mail-user").value,
+                                                              host: $("mail-host").value, password: $("mail-word").value}}));
+$("lock-form").addEventListener("submit", async e => {
+  e.preventDefault();
+  let got = {};
+  try { got = await (await fetch("lock", {method: "POST", body: JSON.stringify({open: $("lock-word").value})})).json(); } catch (e) { /* said below */ }
+  if (got.open) { location.reload(); return; }
+  $("lock-word").value = "";
+  $("lock-error").textContent = got.wait ? "Too many tries. Wait " + got.wait + " s." : got.error || "The board does not answer.";
+});
+$("taste-reset").addEventListener("click", () => showTaste({reset: true}));
 $("shade").addEventListener("click", () => drawer(false));
 for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => tab(b.dataset.page));
 $("new-add").addEventListener("click", addNote);

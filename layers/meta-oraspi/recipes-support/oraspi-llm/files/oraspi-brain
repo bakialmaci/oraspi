@@ -24,8 +24,9 @@ a model on the internet, or when it fails, the model on the board does all
 of this itself, less well.
 
 It listens on 127.0.0.1:8081 (reached through SSH) and, when "oraspi-llm lan
-on" opened the board to the network, on port 443 with HTTPS. There is no
-login: whoever reaches it is taken for the owner, one person.
+on" opened the board to the network, on port 443 with HTTPS. Whoever
+reaches it is taken for the owner, one person; once the owner sets the lock
+on the page, the network has to give the passphrase first.
 
 Nothing the owner says about themselves should be lost. A message with a
 word for oneself in it (ABOUT_ME: I, my, me...) always gets a look for
@@ -44,6 +45,15 @@ model on the board when that one found nothing or did not answer.
   POST /feed        start making them again; GET /feed shows them as they come
   POST /feed/more   {"have": [URL]} the next stories for a reader who scrolls on
   GET  /story?url=  the article behind a story, to read on the page
+  GET  /taste       what the owner cares about, by area and branch
+  POST /taste       {"reset": true} forget what was learned from reading
+  GET  /follow      the accounts whose posts come into the stream
+  POST /follow      {"add": {"kind", "who"}}, {"remove": WHO} or {"x_key": KEY}
+  GET  /mail        the connected mail accounts with their newest messages; ?fresh=1 reads again
+  POST /mail        {"add": {"kind", "user", "password", "host"}} or {"remove": NAME}
+  GET  /lock        how the lock stands: {"set", "open", "sealed", "wait"}
+  POST /lock        {"open": PASSPHRASE}, {"set": NEW, "old": OLD} or {"close": true}
+  POST /event       {"events": [...]} what the owner did with stories on the page
   GET  /starred     the answers the owner kept
   POST /starred     {"save": {"question", "answer", "by"}} or {"remove": ID}
   GET  /saved       the stories the owner kept
@@ -61,8 +71,16 @@ model on the board when that one found nothing or did not answer.
   /v1/..., /health  passed on to llama-server
 """
 import collections
+import datetime
+import email
+import email.policy
+import email.utils
+import html
+import imaplib
 import http.client
 import hashlib
+import hmac
+import secrets
 import json
 import math
 import random
@@ -108,6 +126,12 @@ NEWS_DAYS = 3
 MAX_NEWS = 3000
 MAX_SAVED = 300
 STARRED = DIR + "/starred.json"
+TASTE = DIR + "/taste.json"
+FOLLOW = DIR + "/follow.json"
+X_KEY = DIR + "/x"
+MAILS = DIR + "/mail.d"
+LOCK = DIR + "/lock"
+EVENTS = DIR + "/events.log"
 # The parts of life that facts and messages are sorted into. "me" is who the
 # owner is: name, age, where they live. It is part of every conversation.
 GROUPS = ("me", "family", "work", "health", "sport", "food", "home", "life", "fun", "music", "art",
@@ -596,12 +620,13 @@ def stats():
     return out
 
 
-def look_up(words, news=False):
+def look_up(words, news=False, many=False):
     """What oraspi-osint finds on the web for these words, or only the news
-    on them. An empty list when it finds nothing or does not answer."""
+    on them, or as much news as there is. An empty list when it finds
+    nothing or does not answer."""
     try:
         with urllib.request.urlopen((OSINT.replace("/search?", "/news?") if news else OSINT)
-                                    + urllib.parse.quote(words), timeout=14) as res:
+                                    + urllib.parse.quote(words) + ("&many=1" if many else ""), timeout=14) as res:
             return [r for r in json.load(res)["results"] if r.get("text") or r.get("title")]
     except (OSError, ValueError, KeyError, TypeError):
         return []
@@ -1030,6 +1055,8 @@ def save_story(story):
     kept["at"] = int(time.time())
     with saved_lock:
         keep_saved([kept] + [s for s in saved() if s.get("url") != kept["url"]])
+    taste.note("star", kept.get("area", ""), kept["topic"], kept["host"])
+    taste.save()
     topic = kept["topic"] or "the news"
     memory.add('The user is interested in %s and keeps stories about it, the last one: "%s".'
                % (topic, kept["title"][:110]), "learned", "saved " + topic)
@@ -1070,6 +1097,9 @@ def drop_story(url):
         new = [s for s in old if s.get("url") != url]
         if len(new) != len(old):
             keep_saved(new)
+            for gone in [s for s in old if s.get("url") == url]:
+                taste.note("unstar", gone.get("area", ""), gone.get("topic", ""), gone.get("host", ""))
+            taste.save()
     return len(new) != len(old)
 
 
@@ -1089,6 +1119,170 @@ def ask_json(conf, task, text, most=1500, quick=False):
         if isinstance(got, dict):
             return got
     return None
+
+
+class Taste:
+    """What the owner turns out to care about, learned from what they do on
+    the page: a number for every area and for every branch of it, and for
+    every paper. Reading raises it, scrolling past lowers it a little, and
+    all of it fades, with a half-life of ten days, so the picture follows
+    the owner and does not freeze. Kept on the board only.
+
+    A story gets its place from these numbers, but never from them alone:
+    see pick() and Shelf.take() for how the mix stays wide."""
+    HALF = 10 * 86400
+    # What one act is worth. Kept small against each other, so that no single
+    # press decides, and so that a week of reading does.
+    WORTH = {"shown": -0.12, "linger": 0.35, "open": 2.0, "bounce": -1.2, "site": 1.5, "ask": 3.0,
+             "star": 5.0, "unstar": -3.0, "more": 6.0, "less": -8.0, "asked": 1.5}
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        try:
+            with open(TASTE) as f:
+                self.data = json.load(f)
+        except (OSError, ValueError):
+            self.data = {}
+        self.data.setdefault("keys", {})
+        self.dirty = False
+
+    def _now(self, key, now):
+        """The entry of a key, faded to this moment."""
+        e = self.data["keys"].setdefault(key, {"s": 0.0, "at": now, "seen": 0, "read": 0, "secs": 0})
+        e["s"] *= 0.5 ** (max(0, now - e["at"]) / self.HALF)
+        e["at"] = now
+        return e
+
+    def note(self, kind, area="", topic="", paper="", secs=0):
+        """One act of the owner on one story."""
+        worth = self.WORTH.get(kind, 0.0)
+        if kind == "read":
+            # Time on the article: 20 s is a look, three minutes is a read.
+            worth = min(max(secs, 0), 240) / 30.0
+        now = int(time.time())
+        with self.lock:
+            for key, part in (("a:" + area, 1.0), ("b:%s/%s" % (area, topic), 1.0), ("p:" + paper, 0.5)):
+                if key.endswith(":") or key.endswith("/"):
+                    continue
+                e = self._now(key, now)
+                e["s"] = max(-30.0, min(60.0, e["s"] + worth * part))
+                if kind in ("shown", "linger"):
+                    e["seen"] += 1
+                elif kind in ("open", "site"):
+                    e["read"] += 1
+                elif kind == "read":
+                    e["secs"] += int(min(max(secs, 0), 600))
+            self.dirty = True
+
+    def like(self, area, topic="", paper=""):
+        """How much the owner cares, from -1 to 1. 0 for what is not known yet."""
+        now = int(time.time())
+        with self.lock:
+            keys = self.data["keys"]
+            get = lambda k: keys[k]["s"] * 0.5 ** (max(0, now - keys[k]["at"]) / self.HALF) if k in keys else 0.0
+            raw = get("b:%s/%s" % (area, topic)) + 0.5 * get("a:" + area) + 0.3 * get("p:" + paper)
+        # One read is a hint, a few reads are a taste: the number rises slowly.
+        return math.tanh(raw / 20.0)
+
+    def seen(self, area, topic=""):
+        with self.lock:
+            return self.data["keys"].get("b:%s/%s" % (area, topic) if topic else "a:" + area, {}).get("seen", 0)
+
+    def save(self):
+        with self.lock:
+            if not self.dirty:
+                return
+            self.dirty = False
+            # What faded to nothing and was never read is dropped.
+            now = int(time.time())
+            for key in [k for k, e in self.data["keys"].items()
+                        if now - e["at"] > 60 * 86400 or (abs(e["s"]) < 0.01 and now - e["at"] > 20 * 86400)]:
+                del self.data["keys"][key]
+            with open(TASTE + ".new", "w") as f:
+                json.dump(self.data, f)
+            os.replace(TASTE + ".new", TASTE)
+
+    def table(self, tree):
+        """The picture for the page: every area and branch of the layout with
+        its number and what was done with it, the best liked first."""
+        now = int(time.time())
+        with self.lock:
+            keys = self.data["keys"]
+            e = lambda k: keys.get(k, {})
+        out = []
+        for a in tree:
+            branches = [{"name": b[0], "like": round(self.like(a["name"], b[0]), 2),
+                         "seen": e("b:%s/%s" % (a["name"], b[0])).get("seen", 0),
+                         "read": e("b:%s/%s" % (a["name"], b[0])).get("read", 0),
+                         "mins": round(e("b:%s/%s" % (a["name"], b[0])).get("secs", 0) / 60)} for b in a["branches"]]
+            out.append({"name": a["name"], "like": round(self.like(a["name"]), 2),
+                        "seen": e("a:" + a["name"]).get("seen", 0), "read": e("a:" + a["name"]).get("read", 0),
+                        "mins": round(e("a:" + a["name"]).get("secs", 0) / 60),
+                        "branches": sorted(branches, key=lambda b: -b["like"])})
+        return sorted(out, key=lambda a: -a["like"])
+
+
+def taste_tree():
+    """The layout of the briefing, and the followed accounts as one more area."""
+    who = [[o.get("name") or o["who"], ""] for o in follows()["who"]]
+    return feed().get("tree", []) + ([{"name": "Following", "branches": who}] if who else [])
+
+
+taste = Taste()
+events_lock = threading.Lock()
+# One story counts once for each kind of act, also when the page is loaded again.
+ONCE = ("shown", "linger", "open", "bounce", "site", "ask")
+noted = {}
+
+
+def log_events(events):
+    """Take what the page saw the owner do: count it into the taste and add
+    it to the log, one line an act, for the last weeks."""
+    lines = []
+    for ev in events[:200]:
+        if not isinstance(ev, dict):
+            continue
+        short = lambda k, n: " ".join(str(ev.get(k) or "").split())[:n]
+        kind, secs = short("t", 12), ev.get("secs", 0)
+        if kind not in Taste.WORTH and kind != "read":
+            continue
+        secs = int(secs) if isinstance(secs, (int, float)) else 0
+        if kind in ONCE:
+            mark = kind + " " + short("url", 600)
+            if mark in noted:
+                continue
+            noted[mark] = 1
+            while len(noted) > 6000:
+                del noted[next(iter(noted))]
+        taste.note(kind, short("area", 24), short("topic", 40), short("host", 40), secs)
+        lines.append(json.dumps({"at": int(time.time()), "t": kind, "area": short("area", 24), "topic": short("topic", 40),
+                                 "host": short("host", 40), "title": short("title", 120), "url": short("url", 600),
+                                 "secs": secs}))
+    if not lines:
+        return 0
+    with events_lock:
+        with open(EVENTS, "a") as f:
+            f.write("\n".join(lines) + "\n")
+        # The log stays small: the newest 5000 acts.
+        if os.path.getsize(EVENTS) > 2500000:
+            with open(EVENTS) as f:
+                keep = f.readlines()[-5000:]
+            with open(EVENTS + ".new", "w") as f:
+                f.writelines(keep)
+            os.replace(EVENTS + ".new", EVENTS)
+    taste.save()
+    return len(lines)
+
+
+def asked_taste(message):
+    """A message to the assistant also says what the owner cares about: the
+    branches whose names share a word with it go up a little."""
+    said = set(re.findall(r"[a-z]{4,}", message.lower()))
+    for a in feed().get("tree", []):
+        for b in a["branches"]:
+            if said & set(re.findall(r"[a-z]{4,}", (b[0] + " " + b[1]).lower())):
+                taste.note("asked", a["name"], b[0])
+    taste.save()
 
 
 class Shelf:
@@ -1119,20 +1313,57 @@ class Shelf:
             os.replace(NEWS + ".new", NEWS)
 
     def take(self, without, area="", topic="", most=2):
-        """Kept stories that were not shown yet, the newest first: of one
-        topic, else of its area, else of any, at most two a topic."""
+        """Kept stories that were not shown yet. Of one topic or its area:
+        the newest first. Of all: the ones the owner will care about most,
+        but mixed, so that no topic and no area fills the page, and one in
+        six from a corner the owner has seen little of."""
         now = time.time()
         with self.lock:
-            free = sorted((s for s in self.all.values()
-                           if s["url"] not in without and now - s.get("got", 0) < NEWS_DAYS * 86400),
-                          key=lambda s: (not s.get("summary"), -s["got"]))
+            free = [s for s in self.all.values()
+                    if s["url"] not in without and now - s.get("got", 0) < NEWS_DAYS * 86400]
         if topic or area:
+            free.sort(key=lambda s: (not s.get("summary"), -s["got"]))
             return ([s for s in free if s["topic"] == topic] or [s for s in free if s["area"] == area])[:most]
-        out, count = [], {}
-        for s in free:
-            if count.get(s["topic"], 0) < 2 and len(out) < most:
-                count[s["topic"]] = count.get(s["topic"], 0) + 1
-                out.append(s)
+
+        def worth(s):
+            like = taste.like(s["area"], s["topic"], s.get("host", ""))
+            age = (now - s.get("got", now)) / 86400.0
+            # A liked branch that was shown a lot lately gets tired.
+            tired = max(0, taste.seen(s["area"], s["topic"]) - 40) * 0.004
+            # An account the owner chose to follow starts ahead.
+            chosen = 0.3 if s["area"] == "Following" else 0
+            return (like + chosen - 0.15 * age + (0.2 if s.get("summary") else 0) - min(tired, 0.5)
+                    + random.random() * 0.45)
+
+        ranked = sorted(free, key=worth, reverse=True)
+        # The corners that were shown least: something new for the owner.
+        fresh = sorted(free, key=lambda s: (taste.seen(s["area"], s["topic"]), random.random()))
+        out, topics, areas = [], {}, {}
+
+        def fits(s, per_topic, per_area):
+            return topics.get(s["topic"], 0) < per_topic and areas.get(s["area"], 0) < per_area and s not in out
+
+        def add(s, mark=""):
+            topics[s["topic"]] = topics.get(s["topic"], 0) + 1
+            areas[s["area"]] = areas.get(s["area"], 0) + 1
+            out.append(dict(s, why=mark) if mark else s)
+
+        twice = [0]
+
+        def room(s):
+            # Every area once on a page. Only one well liked area may come twice.
+            if areas.get(s["area"], 0) == 0:
+                return fits(s, 1, 1)
+            return twice[0] == 0 and taste.like(s["area"]) > 0.5 and fits(s, 1, 2)
+
+        for n in range(most):
+            pool, mark = (fresh, "new for you") if n % 6 == 4 else (ranked, "")
+            pick = next((s for s in pool if room(s)), None) or next((s for s in ranked if fits(s, 2, 3)), None)
+            if pick is None:
+                break
+            if areas.get(pick["area"], 0):
+                twice[0] += 1
+            add(pick, mark if mark and taste.like(pick["area"], pick["topic"]) < 0.25 else "")
         return out
 
     def size(self):
@@ -1164,17 +1395,20 @@ def as_story(area, name, r, title="", summary=""):
         text = " ".join((r.get("text") or "").split())
         # A news feed gives a line of the story, or only its date.
         summary = text[:300] if len(text) > 60 else ""
-    return {"area": area, "date": (r.get("date") or "")[:40], "topic": name, "title": title[:120],
+    if len(title) > 150:
+        title = title[:150].rpartition(" ")[0] + " ..."
+    return {"area": area, "date": (r.get("date") or "")[:40], "topic": name, "title": title,
             "summary": summary[:400], "url": r["url"], "full": r.get("title", "")[:200],
             "host": paper or host(r["url"]), "source": r["source"]}
 
 
-def gather(area, name, words):
+def gather(area, name, words, many=False):
     """Search one branch for news and put all of it on the shelf."""
-    got = look_up(words, news=True)
-    if len(got) < 4:
+    got = look_up(words, news=True, many=many)
+    if len(got) < 4 or many:
         # Narrow search words bring little: the plain name of the branch brings more.
-        got += [r for r in look_up("%s %s" % (area, name), news=True) if r.get("url") not in {g.get("url") for g in got}]
+        got += [r for r in look_up("%s %s" % (area, name), news=True, many=many)
+                if r.get("url") not in {g.get("url") for g in got}]
     found = [r for r in got if r.get("url") and r.get("source") == "news" and r.get("title")]
     shelf.add([as_story(area, name, r) for r in found])
     return found
@@ -1206,7 +1440,7 @@ def stock_up():
     try:
         kept = feed()
         picked = feed_pick(kept.get("tree", []), kept.get("shown", {}))
-        workers = [threading.Thread(target=gather, args=p) for p in picked]
+        workers = [threading.Thread(target=gather, args=p + (True,)) for p in picked]
         for t in workers:
             t.start()
         for t in workers:
@@ -1233,6 +1467,442 @@ def feed_more(have, most=6):
         threading.Thread(target=stock_up, daemon=True).start()
     # wait: nothing now, but a search is on its way.
     return {"stories": mixed(stories), "wait": not stories and (low or stocking.locked())}
+
+
+# --- The lock. The owner sets a passphrase on the page. From then on the
+# network gets nothing but the page itself without it: no memory, no files,
+# no mail. Reaching the board over SSH (127.0.0.1) stays open, since that
+# needs the owner's key already.
+#
+# The passphrase is not kept. A key is made from it with scrypt, and that key
+# seals the passwords of the mail accounts and the key for X on the card.
+# The key lives in memory only: after a restart the sealed things cannot be
+# read by anyone, also not by someone who takes the card, until the owner
+# opens the lock again.
+
+SESSION_DAYS = 30
+vault = {"key": None}
+sessions = {}
+wrong = {"n": 0, "until": 0}
+lock_lock = threading.Lock()
+
+
+def lock_conf():
+    try:
+        with open(LOCK) as f:
+            got = json.load(f)
+        return got if got.get("salt") and got.get("check") else None
+    except (OSError, ValueError):
+        return None
+
+
+def lock_key(word, salt):
+    return hashlib.scrypt(word.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=64)
+
+
+def lock_check(key):
+    return hmac.new(key[32:], b"oraspi lock", "sha256").hexdigest()
+
+
+def seal(text):
+    """Text sealed with the key of the lock: a random start, the text mixed
+    with a stream of HMAC-SHA256 blocks, and a tag over both that shows any
+    change."""
+    key, start, raw = vault["key"], secrets.token_bytes(16), text.encode()
+    stream = b"".join(hmac.new(key[:32], start + n.to_bytes(4, "big"), "sha256").digest()
+                      for n in range(len(raw) // 32 + 1))
+    mixed_ = bytes(a ^ b for a, b in zip(raw, stream))
+    return (start + mixed_ + hmac.new(key[32:], start + mixed_, "sha256").digest()).hex()
+
+
+def unseal(sealed):
+    """The text again, or None when the lock is closed or the text was changed."""
+    key = vault["key"]
+    try:
+        raw = bytes.fromhex(sealed)
+    except ValueError:
+        return None
+    if not key or len(raw) < 48:
+        return None
+    start, mixed_, tag = raw[:16], raw[16:-32], raw[-32:]
+    if not hmac.compare_digest(tag, hmac.new(key[32:], start + mixed_, "sha256").digest()):
+        return None
+    stream = b"".join(hmac.new(key[:32], start + n.to_bytes(4, "big"), "sha256").digest()
+                      for n in range(len(mixed_) // 32 + 1))
+    return bytes(a ^ b for a, b in zip(mixed_, stream)).decode("utf-8", "replace")
+
+
+def lock_open(word):
+    """Open the lock with the passphrase. Returns a session for the browser,
+    or None. Wrong tries make the next one wait, longer each time."""
+    conf = lock_conf()
+    with lock_lock:
+        if not conf or not isinstance(word, str) or time.time() < wrong["until"]:
+            return None
+        key = lock_key(word[:200], bytes.fromhex(conf["salt"]))
+        if not hmac.compare_digest(lock_check(key), conf["check"]):
+            wrong["n"] += 1
+            if wrong["n"] >= 3:
+                wrong["until"] = time.time() + min(900, 5 * 2 ** (wrong["n"] - 3))
+            return None
+        wrong.update(n=0, until=0)
+        vault["key"] = key
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+        for old in [t for t, at in sessions.items() if now - at > SESSION_DAYS * 86400]:
+            del sessions[old]
+        sessions[hashlib.sha256(token.encode()).hexdigest()] = now
+        return token
+
+
+def lock_set(word, old=""):
+    """Set the passphrase, or change it with the old one. What was sealed is
+    sealed again with the new key. Returns an error or ""."""
+    if not isinstance(word, str) or len(word) < 8 or len(word) > 200:
+        return "take at least 8 characters"
+    conf = lock_conf()
+    if conf and lock_open(old) is None:
+        return "the old passphrase is not right"
+    kept = {name: c for name, c in mail_accounts().items()} if conf else {}
+    x_key = unseal(x_sealed()) if conf and x_sealed() else None
+    salt = secrets.token_bytes(16)
+    key = lock_key(word, salt)
+    with lock_lock:
+        vault["key"] = key
+        with open(os.open(LOCK + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump({"salt": salt.hex(), "check": lock_check(key)}, f)
+        os.replace(LOCK + ".new", LOCK)
+        sessions.clear()
+    for name, c in kept.items():
+        mail_keep(name, c)
+    if x_key:
+        x_keep(x_key)
+    return ""
+
+
+def secret_file(path, text):
+    with open(os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write(text)
+    os.replace(path + ".new", path)
+
+
+def x_sealed():
+    try:
+        with open(X_KEY) as f:
+            return dict(line.strip().split("=", 1) for line in f if "=" in line).get("SEALED", "")
+    except (OSError, ValueError):
+        return ""
+
+
+def x_keep(key):
+    secret_file(X_KEY, "SEALED=%s\n" % seal(key))
+
+
+# --- Accounts the owner follows. Their posts come into the stream.
+
+KINDS = {"bluesky": "Bluesky", "mastodon": "Mastodon", "rss": "its feed", "x": "X"}
+FOLLOW_EVERY = 3 * 3600
+POST_DAYS = 14
+# X charges for each post that is read: never more than this in a day.
+X_DAY = 150
+follow_lock = threading.Lock()
+
+
+def stamp(date):
+    """The time of a date as feeds write it, or 0."""
+    for read in (lambda: email.utils.parsedate_to_datetime(date),
+                 lambda: datetime.datetime.fromisoformat(date.replace("Z", "+00:00"))):
+        try:
+            return read().timestamp()
+        except (TypeError, ValueError, IndexError):
+            pass
+    return 0
+
+
+def follows():
+    try:
+        with open(FOLLOW) as f:
+            got = json.load(f)
+    except (OSError, ValueError):
+        got = {}
+    got.setdefault("who", [])
+    got.setdefault("x", {"day": "", "read": 0})
+    return got
+
+
+def keep_follows(got):
+    with open(FOLLOW + ".new", "w") as f:
+        json.dump(got, f)
+    os.replace(FOLLOW + ".new", FOLLOW)
+
+
+def x_key_set():
+    return bool(x_sealed())
+
+
+def follow_read(one, state):
+    """Read what one account wrote and put it on the shelf."""
+    if one["kind"] == "x":
+        today = time.strftime("%Y-%m-%d")
+        if state["x"].get("day") != today:
+            state["x"] = {"day": today, "read": 0}
+        if state["x"]["read"] >= X_DAY:
+            one["error"] = "the limit of X posts for today is reached"
+            return
+        key = unseal(x_sealed())
+        if not key:
+            one["error"] = "open the lock on the page: the key for X is sealed"
+            return
+    one["at"] = int(time.time())
+    try:
+        url = OSINT.replace("/search?q=", "/posts?") + urllib.parse.urlencode(
+            {"kind": one["kind"], "who": one["who"], "since": one.get("since", "")})
+        ask = urllib.request.Request(url, headers={"X-Key": key} if one["kind"] == "x" else {})
+        with urllib.request.urlopen(ask, timeout=25) as res:
+            got = json.load(res)
+    except (OSError, ValueError):
+        got = {"error": "the search service does not answer"}
+    one["error"] = got.get("error", "")
+    posts = got.get("posts", [])
+    if one["kind"] == "x":
+        state["x"]["read"] += len(posts) + 1
+        ids = [p["id"] for p in posts if p["id"].isdigit()]
+        if ids:
+            one["since"] = max(ids, key=int)
+    one["name"] = (next((p["name"] for p in posts if p.get("name")), "") or one.get("name")
+                   or (host(one["who"]) if one["kind"] == "rss" else one["who"]))
+    stories, now = [], time.time()
+    for p in posts:
+        at = stamp(p.get("date", ""))
+        if at and now - at > POST_DAYS * 86400:
+            continue
+        text = p.get("text", "")
+        title = p.get("title") or re.split(r"(?<=[.!?])\s", text, 1)[0]
+        if len(title) > 150:
+            title = title[:150].rpartition(" ")[0] + " ..."
+        stories.append({"area": "Following", "topic": one["name"], "title": title or one["name"],
+                        "summary": text[:700] if text != title else "", "url": p["url"], "full": "",
+                        "host": "%s on %s" % (one["who"], KINDS[one["kind"]]) if one["kind"] != "rss" else host(p["url"]),
+                        "date": p.get("date", "")[:40], "source": "news" if one["kind"] == "rss" else "post"})
+    shelf.add(stories)
+
+
+def follow_round(only=""):
+    """Read the accounts that are due, or one of them now."""
+    with follow_lock:
+        state = follows()
+        due = [o for o in state["who"] if (o["who"] == only if only else time.time() - o.get("at", 0) > FOLLOW_EVERY)]
+        for one in due:
+            follow_read(one, state)
+        if due:
+            keep_follows(state)
+
+
+def follow_change(req):
+    """Add or drop an account, or set the key for X. Returns an error or ""."""
+    add = req.get("add")
+    if isinstance(req.get("x_key"), str):
+        key = req["x_key"].strip()
+        if key and not re.fullmatch(r"[\x21-\x7e]{20,400}", key):
+            return "this does not look like a key"
+        if key and not vault["key"]:
+            return "set the lock and open it first: the key is kept sealed"
+        if key:
+            x_keep(key)
+        elif os.path.exists(X_KEY):
+            os.remove(X_KEY)
+        return ""
+    if isinstance(req.get("remove"), str):
+        with follow_lock:
+            state = follows()
+            state["who"] = [o for o in state["who"] if o["who"] != req["remove"]]
+            keep_follows(state)
+        return ""
+    if not isinstance(add, dict) or add.get("kind") not in KINDS or not isinstance(add.get("who"), str):
+        return "add, remove or x_key"
+    kind, who = add["kind"], " ".join(add["who"].split()).lstrip("@")[:300]
+    fits = {"bluesky": r"[\w.-]+\.[a-z]{2,}", "mastodon": r"[\w.-]+@[\w.-]+\.[a-z]{2,}",
+            "rss": r"https?://[^\s]+", "x": r"\w{1,15}"}
+    if not re.fullmatch(fits[kind], who, re.I):
+        return {"bluesky": "give the handle, such as name.bsky.social", "mastodon": "give it as user@server",
+                "rss": "give the address of the feed, with https://", "x": "give the name, without the @"}[kind]
+    if kind == "x" and not x_key_set():
+        return "X needs your own key first"
+    with follow_lock:
+        state = follows()
+        if any(o["who"].lower() == who.lower() and o["kind"] == kind for o in state["who"]):
+            return "you follow this already"
+        if len(state["who"]) >= 60:
+            return "that is the most accounts I follow"
+        state["who"].append({"kind": kind, "who": who, "name": "", "at": 0, "error": ""})
+        keep_follows(state)
+    follow_round(who)
+    # An account that cannot be read from the start is not kept.
+    with follow_lock:
+        state = follows()
+        bad = next((o.get("error") for o in state["who"] if o["who"] == who and o["kind"] == kind and o.get("error")), "")
+        if bad:
+            state["who"] = [o for o in state["who"] if not (o["who"] == who and o["kind"] == kind)]
+            keep_follows(state)
+    return bad
+
+
+def follow_list():
+    state = follows()
+    return {"who": [{k: o.get(k, "") for k in ("kind", "who", "name", "error", "at")} for o in state["who"]],
+            "x": {"set": x_key_set(), "read": state["x"].get("read", 0) if state["x"].get("day") == time.strftime("%Y-%m-%d")
+                  else 0, "most": X_DAY}}
+
+
+# --- Mail. The inbox is read on the board and shown on the page. It is only
+# read: nothing is sent, deleted or marked. No model sees it, on the board or
+# on the internet, and it is not written to the card: it lives in memory only.
+
+MAIL_HOSTS = {"gmail": "imap.gmail.com", "icloud": "imap.mail.me.com", "yahoo": "imap.mail.yahoo.com"}
+MAIL_KEEP = 180
+mail_kept = {}
+mail_lock = threading.Lock()
+
+
+def mail_accounts():
+    """The connected accounts by name, each with HOST, PORT, USER and PASS."""
+    out = {}
+    for name in sorted(os.listdir(MAILS)) if os.path.isdir(MAILS) else []:
+        if name.endswith(".new"):
+            continue
+        try:
+            with open(os.path.join(MAILS, name)) as f:
+                conf = dict(line.rstrip("\n").split("=", 1) for line in f if "=" in line)
+        except (OSError, ValueError):
+            continue
+        conf["PASS"] = unseal(conf.pop("SEALED", "")) or ""
+        if conf.get("HOST") and conf.get("USER"):
+            out[name] = conf
+    return out
+
+
+def mail_keep(name, conf):
+    os.makedirs(MAILS, mode=0o700, exist_ok=True)
+    secret_file(os.path.join(MAILS, name), "HOST=%s\nPORT=%s\nUSER=%s\nSEALED=%s\n"
+                % (conf["HOST"], conf.get("PORT", "993"), conf["USER"], seal(conf["PASS"])))
+
+
+def mail_open(conf):
+    conn = imaplib.IMAP4_SSL(conf["HOST"], int(conf.get("PORT", 993)), ssl_context=ssl.create_default_context(),
+                             timeout=15)
+    conn.login(conf["USER"], conf["PASS"])
+    return conn
+
+
+def mail_text(msg):
+    """The readable text of a message: its plain part, or its page without tags."""
+    try:
+        part = msg.get_body(preferencelist=("plain", "html"))
+        text = part.get_content() if part else ""
+        if part and part.get_content_subtype() == "html":
+            text = re.sub(r"(?is)<(script|style|head)[^>]*>.*?</\1>", " ", text)
+            text = html.unescape(re.sub(r"(?s)<[^>]+>", " ", re.sub(r"(?i)<(br|/p|/div|/tr|/h\d)[^>]*>", "\n", text)))
+    except Exception:  # half a message, or one that is put together wrongly
+        return ""
+    lines = [" ".join(line.split()) for line in str(text).splitlines()]
+    return "\n".join(line for n, line in enumerate(lines) if line or (n and lines[n - 1]))[:4000]
+
+
+def mail_read(conn, most=25):
+    """The newest messages of the inbox, the newest first. The inbox is
+    opened for reading only, so nothing is marked as read."""
+    conn.select("INBOX", readonly=True)
+    ids = (conn.search(None, "ALL")[1][0] or b"").split()[-most:]
+    if not ids:
+        return []
+    data = conn.fetch(b",".join(ids).decode(), "(FLAGS BODY.PEEK[]<0.24000>)")[1]
+    out = []
+    for n, part in enumerate(data):
+        if not isinstance(part, tuple):
+            continue
+        # The flags stand before the text or behind it, as the server likes.
+        flags = part[0] + (data[n + 1] if n + 1 < len(data) and isinstance(data[n + 1], bytes) else b"")
+        try:
+            msg = email.message_from_bytes(part[1], policy=email.policy.default)
+            who, about, date = str(msg["from"] or ""), str(msg["subject"] or ""), str(msg["date"] or "")
+        except Exception:
+            continue
+        name, address = email.utils.parseaddr(who)
+        out.append({"from": (name or address)[:80], "address": address[:120], "subject": " ".join(about.split())[:200],
+                    "date": date[:40], "at": stamp(date), "text": mail_text(msg), "unread": b"\\Seen" not in flags})
+    return sorted(out, key=lambda m: -m["at"])
+
+
+def mail_list(fresh=False):
+    """Every connected account with its newest messages."""
+    out = []
+    for name, conf in mail_accounts().items():
+        with mail_lock:
+            old = mail_kept.get(name)
+        if old and not fresh and time.time() - old[0] < MAIL_KEEP:
+            out.append(old[1])
+            continue
+        one = {"name": name, "user": conf["USER"], "mails": [], "error": ""}
+        if not conf["PASS"]:
+            one["error"] = "open the lock on the page: the password of this account is sealed"
+            out.append(one)
+            continue
+        try:
+            conn = mail_open(conf)
+            try:
+                one["mails"] = mail_read(conn)
+            finally:
+                try:
+                    conn.logout()
+                except Exception:
+                    pass
+        except imaplib.IMAP4.error:
+            one["error"] = "the mail service did not accept the sign-in"
+        except (OSError, ValueError):
+            one["error"] = "the mail service does not answer"
+        with mail_lock:
+            mail_kept[name] = (time.time(), one)
+        out.append(one)
+    return out
+
+
+def mail_change(req):
+    """Connect or drop an account. Returns an error or "". The password is
+    tried first and kept only when the service accepts it."""
+    if isinstance(req.get("remove"), str):
+        name = os.path.basename(req["remove"])
+        if name in mail_accounts():
+            os.remove(os.path.join(MAILS, name))
+        with mail_lock:
+            mail_kept.pop(name, None)
+        return ""
+    add = req.get("add")
+    if not isinstance(add, dict) or not all(isinstance(add.get(k), str) for k in ("kind", "user", "password")):
+        return "add or remove"
+    user, word = add["user"].strip()[:200], add["password"]
+    server = MAIL_HOSTS.get(add["kind"]) or str(add.get("host") or "").strip().lower()[:200]
+    if add["kind"] in ("gmail", "icloud"):
+        word = word.replace(" ", "")  # an app password is shown in groups
+    if not re.fullmatch(r"[^\s@=]+@[^\s@=]+\.[^\s@=]+", user):
+        return "give the whole mail address"
+    if not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", server):
+        return "give the name of the IMAP server, such as imap.example.com"
+    if not word or "\n" in word or "\r" in word or len(word) > 300:
+        return "give the password"
+    if not vault["key"]:
+        return "set the lock and open it first: the password is kept sealed"
+    if len(mail_accounts()) >= 6:
+        return "that is the most accounts I read"
+    conf = {"HOST": server, "PORT": "993", "USER": user, "PASS": word}
+    try:
+        mail_open(conf).logout()
+    except imaplib.IMAP4.error:
+        return ("the mail service did not accept the sign-in. Gmail, iCloud and Yahoo want an app password, "
+                "not the normal one")
+    except (OSError, ValueError):
+        return "the mail service does not answer"
+    mail_keep(re.sub(r"[^a-z0-9@._-]", "_", user.lower())[:80], conf)
+    return ""
 
 
 def mixed(stories):
@@ -1274,6 +1944,16 @@ def feed_plan(conf, old, now):
              if f["text"].startswith("The user often asks about ")][-12:]
     if asked:
         about += "\n\nSubjects the user asked the assistant about, the newest last: " + ", ".join(asked) + "."
+    known = [(a["name"], b["name"], b["like"], b["seen"]) for a in taste.table(old.get("tree", []))
+             for b in a["branches"] if b["seen"] >= 8 or abs(b["like"]) > 0.2]
+    if known:
+        liked = ["%s / %s" % (a, b) for a, b, like, _ in known if like > 0.2]
+        left = ["%s / %s" % (a, b) for a, b, like, _ in known if like < -0.15]
+        about += ("\n\nWhat the user did with the layout that is in use now. Keep the areas and branches they "
+                  "read, with the same names. Put a new branch, next to what they read, in the place of each one "
+                  "they scroll past, and try one area they have not had yet."
+                  + ("\nRead and liked: " + "; ".join(liked[:20]) + "." if liked else "")
+                  + ("\nShown often but scrolled past: " + "; ".join(left[:20]) + "." if left else ""))
     stars = ["%s: %s" % (s.get("topic", ""), s.get("title", "")) for s in saved()[:12]]
     if stars:
         about += ("\n\nStories the user chose to keep, the newest first. They show best what the user wants "
@@ -1298,14 +1978,30 @@ def feed_plan(conf, old, now):
 
 
 def feed_pick(tree, shown):
-    """What to show this time: one branch from each of SHOW areas, always
-    the ones that were shown longest ago, so that every refresh brings
-    other areas and other corners of them. By chance among equals."""
+    """What to search this time: one branch from each of SHOW areas. Areas
+    the owner cares about come more often, areas that were not searched for
+    long come back, and chance keeps the order open, so the screen follows
+    the owner without closing in on a few subjects. One place always goes
+    to the area that waited longest."""
+    now = time.time()
     last = lambda area, branch: shown.get(area + "/" + branch, 0)
-    areas = sorted(tree, key=lambda a: (max(last(a["name"], b[0]) for b in a["branches"]), random.random()))
+    waited = lambda t: min((now - t) / 86400.0, 1.0) if t else 1.0
+
+    def area_worth(a):
+        return taste.like(a["name"]) + waited(max(last(a["name"], b[0]) for b in a["branches"])) + random.random() * 0.6
+
+    def branch_worth(a, b):
+        return taste.like(a["name"], b[0]) + 1.5 * waited(last(a["name"], b[0])) + random.random() * 0.5
+
+    # An area the owner turned down hard is left out, but never all of them.
+    open_ = [a for a in tree if taste.like(a["name"]) > -0.75] or tree
+    areas = sorted(open_, key=area_worth, reverse=True)[:SHOW]
+    longest = min(open_, key=lambda a: max(last(a["name"], b[0]) for b in a["branches"]), default=None)
+    if longest and longest not in areas and areas:
+        areas[-1] = longest
     picked = []
-    for a in areas[:SHOW]:
-        name, words = min(a["branches"], key=lambda b: (last(a["name"], b[0]), random.random()))
+    for a in areas:
+        name, words = max(a["branches"], key=lambda b: branch_worth(a, b))
         picked.append((a["name"], name, words))
     return picked
 
@@ -1440,6 +2136,10 @@ def herald():
     time.sleep(45)
     while True:
         try:
+            follow_round()
+        except Exception:
+            pass
+        try:
             build_feed(remote_settings())
         except Exception:  # the next round tries again
             pass
@@ -1499,6 +2199,53 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+    def session(self):
+        """Whether this request may see the owner's things: it comes over
+        SSH, or no lock is set, or the browser holds an open session."""
+        if self.client_address[0] in ("127.0.0.1", "::1") or not lock_conf():
+            return True
+        for part in self.headers.get("Cookie", "").split(";"):
+            name, _, token = part.strip().partition("=")
+            if name == "oraspi" and time.time() - sessions.get(
+                    hashlib.sha256(token.encode()).hexdigest(), 0) < SESSION_DAYS * 86400:
+                return True
+        return False
+
+    def lock(self, req=None):
+        """GET /lock: how the lock stands. POST /lock: open, set or close it."""
+        cookie = None
+        error = ""
+        if req is not None:
+            if isinstance(req.get("set"), str):
+                # The first passphrase may be set by whoever is first. A new one needs the old one.
+                error = lock_set(req["set"], req.get("old", ""))
+                req = {"open": req["set"]} if not error else {}
+            if isinstance(req.get("open"), str):
+                token = lock_open(req["open"])
+                if token:
+                    cookie = "oraspi=%s; Max-Age=%d; Path=/; HttpOnly; SameSite=Strict%s" % (
+                        token, SESSION_DAYS * 86400, "" if self.client_address[0] == "127.0.0.1" else "; Secure")
+                elif not error:
+                    error = "that is not the passphrase"
+            elif req.get("close") is True:
+                for part in self.headers.get("Cookie", "").split(";"):
+                    name, _, token = part.strip().partition("=")
+                    if name == "oraspi":
+                        sessions.pop(hashlib.sha256(token.encode()).hexdigest(), None)
+                cookie = "oraspi=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict"
+        shut = bool(req) and req.get("close") is True
+        body = json.dumps({"set": bool(lock_conf()), "open": not shut and (bool(cookie) or self.session()),
+                           "sealed": bool(lock_conf()) and not vault["key"], "error": error,
+                           "wait": max(0, int(wrong["until"] - time.time()))}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        self.wfile.write(body)
 
     def reply(self, code, obj=None, body=None, ctype="application/json"):
         if obj is not None:
@@ -1567,11 +2314,15 @@ class Handler(BaseHTTPRequestHandler):
                      "and times, and do not list raw facts:\n" + picture + "\n" + about)
         web = look_up(search) if search else []
         if web:
-            about += ("\nFound on the web just now for \"%s\". Answer from it when it fits the question: "
-                      "give the facts themselves (dates, times, names, numbers), not a list of links. Use "
-                      "only what stands in this text: never add a name, a score, a date or a number of "
-                      "your own. When the text holds only a part, give that part and say what is "
-                      "missing. Say in a few words where a fact is from:\n" % search
+            about += ("\nFound on the web just now for \"%s\", from %d sources. Answer from it when it fits "
+                      "the question: give the facts themselves (dates, times, names, numbers), not a list of "
+                      "links. Use only what stands in this text: never add a name, a score, a date or a "
+                      "number of your own. Check the sources against each other before you answer: a fact "
+                      "that several of them give is sound; when they differ, say so and give both with "
+                      "their source; for something that changes, take the newest and say its date; a fact "
+                      "that only one source gives, name that source for it. When the text holds only a "
+                      "part, give that part and say what is missing. Say in a few words where a fact is "
+                      "from:\n" % (search, len({host(r["url"]) for r in web}))
                       + "\n".join("[%s] %s: %s" % (host(r["url"]), r["title"], r["text"]) for r in web))
         msgs = [{"role": "system", "content": REMOTE_SYSTEM % (RICH if rich else PLAIN, now) + about}]
         for (r1, t1, _), (r2, t2, _) in zip(turns, turns[1:]):
@@ -1596,7 +2347,7 @@ class Handler(BaseHTTPRequestHandler):
 
         for event in events:
             send(event)
-        seen = list(dict.fromkeys(host(r["url"]) for r in web))[:4]
+        seen = list(dict.fromkeys(host(r["url"]) for r in web))[:6]
         mine = ["memory: %d facts" % len(known)] if known else []
         send({"sources": mine + ["internet: " + res.model] + (["web: " + ", ".join(seen)] if seen else []),
               "web": pages(web)})
@@ -1670,6 +2421,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("no user message")
         last = turns[-1][1]
         chat_at[0] = time.time()
+        asked_taste(last)
         # With a model on the internet: it sorts the message first and
         # answers a general one itself.
         conf = remote_settings()
@@ -1759,11 +2511,21 @@ class Handler(BaseHTTPRequestHandler):
             if self.path in ("/", "/index.html"):
                 with open(PAGE, "rb") as f:
                     self.reply(200, body=f.read(), ctype="text/html; charset=utf-8")
+            elif self.path == "/lock":
+                self.lock()
+            elif not self.session():
+                self.reply(401, {"locked": True})
             elif self.path == "/memory":
                 self.reply(200, {"facts": [{"id": f["id"], "text": f["text"], "group": f.get("group", "other")}
                                            for f in memory.facts()], "groups": memory.groups()})
             elif self.path == "/docs":
                 self.reply(200, {"docs": docs.listing()})
+            elif self.path == "/taste":
+                self.reply(200, {"areas": taste.table(taste_tree())})
+            elif self.path == "/follow":
+                self.reply(200, follow_list())
+            elif self.path in ("/mail", "/mail?fresh=1"):
+                self.reply(200, {"accounts": mail_list(self.path.endswith("fresh=1"))})
             elif self.path == "/starred":
                 self.reply(200, {"starred": starred()})
             elif self.path == "/saved":
@@ -1803,7 +2565,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if self.path == "/chat":
+            if self.path == "/lock":
+                self.lock(json.loads(self.body(4000)))
+            elif not self.session():
+                self.reply(401, {"locked": True})
+            elif self.path == "/chat":
                 self.chat()
             elif self.path == "/memory":
                 req = json.loads(self.body())
@@ -1837,6 +2603,22 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(200, {"removed": drop_story(req["remove"]), "saved": saved()})
                 else:
                     self.reply(400, {"error": "save or remove"})
+            elif self.path == "/taste":
+                # Start again: forget what was learned from reading. The log stays.
+                if json.loads(self.body()).get("reset") is True:
+                    with taste.lock:
+                        taste.data["keys"] = {}
+                        taste.dirty = True
+                    taste.save()
+                self.reply(200, {"areas": taste.table(taste_tree())})
+            elif self.path == "/follow":
+                error = follow_change(json.loads(self.body()))
+                self.reply(200, dict(follow_list(), error=error))
+            elif self.path == "/mail":
+                error = mail_change(json.loads(self.body()))
+                self.reply(200, {"error": error, "accounts": [] if error else mail_list()})
+            elif self.path == "/event":
+                self.reply(200, {"taken": log_events(json.loads(self.body(200000)).get("events", []))})
             elif self.path == "/feed/more":
                 req = json.loads(self.body(200000))
                 have = [u for u in req.get("have", []) if isinstance(u, str)][:600]

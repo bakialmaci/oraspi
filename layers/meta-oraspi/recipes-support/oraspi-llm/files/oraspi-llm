@@ -11,8 +11,8 @@
 # oraspi-brain (the assistant and its chat page, 127.0.0.1:8081). Use them on
 # the board, or from another computer through an SSH tunnel. "lan on" opens
 # the assistant to the local network as https://HOSTNAME.local (port 443),
-# with a certificate made on the board and signed by itself. There is no
-# login: the board is for one person, and whoever reaches it uses the memory.
+# with a certificate made on the board and signed by itself. Until a
+# lock is set on the page, whoever reaches it uses the memory.
 #
 #   status                          show the model, the server and the memory
 #   lan on|off                      open or close the assistant to the local network
@@ -33,6 +33,8 @@
 #                                   ROUTER is a second model that sorts the messages.
 #                                   MODEL and ROUTER can be lists with commas: when
 #                                   one has no requests left, the next one is asked
+#   lock off                        take the passphrase of the chat page away, when it is
+#                                   forgotten. The sealed mail passwords go with it.
 #   share on|off                    let the model on the internet see the facts of
 #                                   the memory that fit a question, or not (default)
 #   install SHA256 [NAME] < MODEL   write a model, check it, restart the server
@@ -402,6 +404,22 @@ cmd_share() {
     sync
 }
 
+cmd_lock() {
+    [ -d $DATA/brain ] || die "the assistant is not running"
+    case "${1:-}" in
+    off)
+        # Without the passphrase nobody can read what was sealed with it,
+        # so it goes together with the lock.
+        rm -f $DATA/brain/lock $DATA/brain/x
+        rm -rf $DATA/brain/mail.d
+        sync
+        kill "$(cat $BRAIN_PID 2>/dev/null)" 2>/dev/null || true
+        echo "The lock is off. The mail accounts and the key for X are forgotten: connect them again on the page."
+        ;;
+    *) die "usage: oraspi-llm lock off   (the lock is set on the chat page)" ;;
+    esac
+}
+
 cmd=${1:-}
 [ $# -eq 0 ] || shift
 case "$cmd" in
@@ -410,6 +428,7 @@ remote) cmd_remote "$@" ;;
 provider) cmd_provider "$@" ;;
 key) cmd_key "$@" ;;
 share) cmd_share "$@" ;;
+lock) cmd_lock "$@" ;;
 lan)
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
@@ -422,7 +441,7 @@ install)
     cmd_install "$@"
     ;;
 *)
-    echo "Usage: oraspi-llm status|lan on|off|remote URL MODEL [TOOL [ROUTER]]|provider ...|share on|off|install SHA256 [NAME]|mount" >&2
+    echo "Usage: oraspi-llm status|lan on|off|remote URL MODEL [TOOL [ROUTER]]|provider ...|share on|off|lock off|install SHA256 [NAME]|mount" >&2
     exit 2
     ;;
 esac
