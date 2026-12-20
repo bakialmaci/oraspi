@@ -561,7 +561,17 @@
   .story .foot button.star svg, .story .foot button.vote svg { width: 17px; height: 17px; }
   .story .foot button.tell { margin-left: auto; color: var(--soft); font-size: 13px; padding: 6px 2px; }
   .story .foot button.tell:hover { color: var(--text); }
-  .story.ghost { padding: 22px 2px; }
+  /* A place to wait in: a pane of glass with light flowing over it. */
+  .story.ghost, #more-stories .story.ghost { padding: 20px 16px; margin: 10px -14px; border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
+                 border-radius: 20px; cursor: default; overflow: hidden; gap: 12px; animation: rise .4s both;
+                 background: linear-gradient(110deg, color-mix(in srgb, var(--text) 3%, transparent) 30%,
+                             color-mix(in srgb, var(--g1, var(--accent)) 13%, transparent) 45%,
+                             color-mix(in srgb, var(--g3, var(--accent)) 10%, transparent) 55%,
+                             color-mix(in srgb, var(--text) 3%, transparent) 70%);
+                 background-size: 260% 100%; animation: rise .4s both, flow 2.4s ease-in-out infinite;
+                 backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+  .story.ghost i { background: color-mix(in srgb, var(--text) 9%, transparent); animation: none; }
+  @keyframes flow { from { background-position: 120% 0; } to { background-position: -60% 0; } }
   #feed-new { position: fixed; top: calc(env(safe-area-inset-top) + 52px); left: 50%; transform: translateX(-50%); z-index: 2;
               border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 99px; padding: 8px 18px;
               font-size: 13.5px; color: var(--text); background: color-mix(in srgb, var(--panel) 78%, transparent);
@@ -572,10 +582,12 @@
   body.talk #feed-new { display: none; }
 
   /* The ideas over the message box: a sheet of glass, and the page behind it steps back. */
-  #dim { position: fixed; inset: 0; z-index: 2; opacity: 0; pointer-events: none; transition: opacity .28s;
+  #dim { position: fixed; inset: 0; z-index: 5; opacity: 0; visibility: hidden; transition: opacity .28s;
          background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(9px); -webkit-backdrop-filter: blur(9px); }
-  body.asking #dim { opacity: 1; }
-  body.asking footer { position: relative; z-index: 3; }
+  /* It takes every press meant for the page behind, also while it fades away. */
+  body.asking #dim { opacity: 1; visibility: visible; }
+  body.guard #dim { visibility: visible; }
+  body.asking footer { position: relative; z-index: 6; }
   #suggest { background: color-mix(in srgb, var(--panel) 68%, transparent); border: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
              backdrop-filter: blur(30px) saturate(170%); -webkit-backdrop-filter: blur(30px) saturate(170%); border-radius: 26px;
              padding: 16px 12px 12px; box-shadow: var(--shadow), inset 0 1px 0 color-mix(in srgb, #fff 12%, transparent); }
@@ -592,18 +604,50 @@
                       display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   #suggest .ideas svg { grid-column: 2; grid-row: 1 / 3; }
   #suggest { overscroll-behavior: contain; scrollbar-width: none; transition: opacity .3s, transform .3s; }
+  /* No box: a plain list on the dimmed page, the first idea next to the
+     message box and the others above it, fading as they go up. */
+  #suggest { background: none; border: 0; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none;
+             padding: 0; border-radius: 0; overflow: hidden; display: flex; flex-direction: column; }
+  #suggest[hidden] { display: none; }
+  #suggest p { margin: 0 14px 6px; flex: none; order: 2; display: none; }
+  #suggest .ideas { flex: 1; min-height: 0; overflow-y: auto; flex-direction: column-reverse; gap: 2px; padding: 26px 4px 2px;
+                    scrollbar-width: none; overscroll-behavior: contain; scroll-snap-type: y proximity;
+                    -webkit-mask-image: linear-gradient(transparent, #000 44px); mask-image: linear-gradient(transparent, #000 44px); }
+  #suggest .ideas::-webkit-scrollbar { display: none; }
+  #suggest .ideas button { flex: none; display: flex; align-items: baseline; gap: 10px; padding: 10px 12px; border-radius: 12px;
+                           background: none; border: 0; transform-origin: 0 100%; scroll-snap-align: end;
+                           transition: background .15s; will-change: transform, opacity; }
+  #suggest .ideas button:hover { padding-left: 12px; background: color-mix(in srgb, var(--text) 8%, transparent); border: 0; }
+  #suggest .ideas button:active { background: color-mix(in srgb, var(--text) 12%, transparent); transform: none; }
+  #suggest .ideas b { flex: 1; min-width: 0; font: 400 15.5px/1.3 var(--sans); letter-spacing: 0; display: block;
+                      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #suggest .ideas span { order: 2; flex: none; font-size: 10px; letter-spacing: .1em; max-width: 38%; overflow: hidden;
+                         text-overflow: ellipsis; white-space: nowrap; }
   #suggest.none { opacity: 0; transform: translateY(8px); pointer-events: none; }
   #suggest .ideas button[hidden] { display: none; }
   @media (max-width: 720px) {
-    #suggest { padding: 12px 8px 8px; border-radius: 22px; bottom: calc(100% + 8px); }
-    #suggest p { margin: 0 8px 8px; }
-    #suggest .ideas { gap: 4px; }
-    #suggest .ideas button { padding: 9px 12px; border-radius: 15px; }
-    #suggest .ideas b { font-size: 15.5px; line-height: 1.28; }
-    #suggest .ideas svg { width: 14px; height: 14px; }
+    #suggest { bottom: calc(100% + 8px); }
     /* With the keyboard up there is no room for the figures of the board. */
     body.asking #stats, body.asking .hint { display: none; }
   }
+
+  #tidy-note { margin: 4px 0 10px; color: var(--soft); font-size: 13.5px; line-height: 1.5; }
+  #tidy { margin: 0 0 16px; }
+  #tidy > p, #tidy > div { margin-left: 16px; margin-right: 16px; }
+  #tidy .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  #tidy .acts .btn { font-size: 13px; padding: 7px 14px; }
+  #tidy-log { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; max-height: 300px; overflow-y: auto; }
+  #tidy-log:empty { display: none; }
+  #tidy-log .change { display: grid; gap: 2px; padding: 9px 12px; border-radius: 14px; font-size: 13.5px; line-height: 1.45;
+                      background: color-mix(in srgb, var(--text) 4%, transparent); min-width: 0; overflow-wrap: anywhere; }
+  #tidy-log .change b { font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--soft); font-weight: 600; }
+  #tidy-log .change .was { color: var(--soft); }
+  #tidy-log .change .was:not(:last-child) { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--soft) 50%, transparent); }
+
+  #facts-sum { margin: -4px 2px 12px; font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--soft); }
+  #facts-sum:empty { display: none; }
+  #facts .fact .n { flex: none; width: 22px; padding-top: 9px; text-align: right; font: 11.5px var(--mono); font-style: normal;
+                    color: var(--soft); font-variant-numeric: tabular-nums; }
 
   /* Everything in the panel is of one make: soft cards on the glass. */
   #panel .lead { font-size: 14px; line-height: 1.55; margin: 0 0 18px; max-width: 60ch; }
@@ -739,6 +783,7 @@
 <svg aria-hidden="true" style="position: absolute; width: 0; height: 0; overflow: hidden">
   <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.800-2.2z"/></symbol>
   <symbol id="i-new" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
   <symbol id="i-brain" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></symbol>
   <symbol id="i-clip" viewBox="0 0 24 24"><path d="M20 11.5l-8.200 8.200a5 5 0 0 1-7-7l8.500-8.500a3.300 3.300 0 0 1 4.700 4.700l-8.500 8.500a1.700 1.700 0 0 1-2.400-2.400l7.800-7.800"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
@@ -830,7 +875,8 @@
     <div class="home-top"><h2>You and oraspi</h2>
       <button class="round" id="close-home" type="button" title="Close" aria-label="Close"><svg><use href="#i-x"/></svg></button></div>
     <h4>About you</h4>
-    <button type="button" role="tab" data-page="p-memory" aria-selected="true"><svg><use href="#i-brain"/></svg><span><b>Memory</b><small>What I know about you, and your notes</small></span></button>
+    <button type="button" role="tab" data-page="p-memory" aria-selected="true"><svg><use href="#i-brain"/></svg><span><b>Memory</b><small>The picture I have of you</small></span></button>
+    <button type="button" role="tab" data-page="p-facts" aria-selected="false"><svg><use href="#i-list"/></svg><span><b>Facts</b><small>Every fact I hold, by group</small></span></button>
     <button type="button" role="tab" data-page="p-files" aria-selected="false"><svg><use href="#i-clip"/></svg><span><b>Files</b><small>Your documents that I read</small></span></button>
     <h4>Reading</h4>
     <button type="button" role="tab" data-page="p-taste" aria-selected="false"><svg><use href="#i-spark"/></svg><span><b>Interests</b><small>What I think you care about</small></span></button>
@@ -918,12 +964,17 @@
     <p class="lead">Stories you kept with the star. What you keep also tells me what you care about.</p>
     <div class="stories one" id="saved"></div>
   </div>
-  <div class="page" id="p-memory">
-    <p class="lead">What I know about you. Add your own notes (accounts, addresses, anything), change a line and press Enter to keep it.</p>
-    <details id="profile" open>
-      <summary><svg><use href="#i-go"/></svg>Who you are<span id="profile-when"></span></summary>
-      <div class="said" id="profile-text"></div>
-      <button class="btn" id="profile-make" type="button">Put it together again</button>
+  <div class="page" id="p-facts" hidden>
+    <p class="lead">Every fact I hold about you, in order, by group. I keep only what you said about yourself or wrote here. Change a line and press Enter, move it to another group, or remove it.</p>
+    <div id="facts-sum"></div>
+    <details id="tidy">
+      <summary><svg><use href="#i-go"/></svg>Kept tidy<span id="tidy-when"></span></summary>
+      <p id="tidy-note"></p>
+      <div id="tidy-log"></div>
+      <div class="acts">
+        <button class="btn" id="tidy-run" type="button">Tidy now</button>
+        <button class="btn" id="tidy-undo" type="button" hidden>Undo the last round</button>
+      </div>
     </details>
     <div class="add">
       <input class="field" id="new-text" autocomplete="off" placeholder="A new note about you">
@@ -932,6 +983,14 @@
     </div>
     <input class="field" id="find" autocomplete="off" placeholder="Search the memory">
     <div id="facts"></div>
+  </div>
+  <div class="page" id="p-memory">
+    <p class="lead">The picture I put together from the facts I hold about you. The facts themselves are under Facts.</p>
+    <details id="profile" open>
+      <summary><svg><use href="#i-go"/></svg>Who you are<span id="profile-when"></span></summary>
+      <div class="said" id="profile-text"></div>
+      <button class="btn" id="profile-make" type="button">Put it together again</button>
+    </details>
   </div>
   <div class="page" id="p-files" hidden>
     <p class="lead">Your own documents: text and PDF. Their text stays on the board. I answer from them and read them for facts about you.</p>
@@ -979,7 +1038,7 @@ async function api(path, body, signal) {
   const res = await fetch(path, {method: body ? "POST" : "GET", headers: {"Content-Type": "application/json"}, signal,
                                  body: body ? JSON.stringify(body) : undefined});
   // The board is locked for this browser: ask for the passphrase.
-  if (res.status === 401) { $("lock").hidden = false; $("lock-word").focus(); throw new Error("locked"); }
+  if (res.status === 401) { localStorage.removeItem(START); $("lock").hidden = false; $("lock-word").focus(); throw new Error("locked"); }
   return res;
 }
 
@@ -996,6 +1055,9 @@ scroll.addEventListener("scroll", () => {
   document.body.classList.toggle("moved", scroll.scrollTop > 6);
 }, {passive: true});
 function down(force) {
+  // The first screen starts at its top and is never moved: only a
+  // conversation follows its newest line.
+  if (!hello.hidden) { if (force) scroll.scrollTop = 0; return; }
   if (force) follow = true;
   if (follow) scroll.scrollTop = scroll.scrollHeight;
 }
@@ -1026,15 +1088,29 @@ function figure(value, label) {
 
 // The briefing: news in what the owner follows, found and written on the board's side.
 const inFeed = new Set();
-let drawn = "", filling = false, held = [];
+let drawn = "", held = [];
+// How new stories come in: "fill" on the first load (they run down the
+// page), "asked" after a press on Refresh (they take the waiting places at
+// the top), and otherwise they wait behind a small sign. A story that is
+// on the page never changes its place by itself.
+let coming = "";
 
-function addStories(stories, top) {
+function ghost(top) {
+  const wait = el("article", "story ghost" + (top ? " top" : ""));
+  for (const part of ["a", "b", "c"]) wait.appendChild(el("i", part));
+  return wait;
+}
+
+function addStories(stories, before, quiet) {
   const box = $("stories");
-  (top ? stories.slice().reverse() : stories).forEach((story, n) => {
+  stories.forEach((story, n) => {
     const card = storyCard(story, false);
-    card.classList.add("in");
-    card.style.animationDelay = Math.min(n, 6) * 60 + "ms";
-    if (top) box.prepend(card); else box.appendChild(card);
+    // The first page stands at once; only what comes later moves in.
+    if (!quiet) {
+      card.classList.add("in");
+      card.style.animationDelay = Math.min(n, 6) * 60 + "ms";
+    }
+    box.insertBefore(card, before || null);
   });
 }
 
@@ -1042,11 +1118,11 @@ function showHeld() {
   $("feed-new").hidden = true;
   if (!held.length) return;
   scroll.scrollTo({top: 0, behavior: "smooth"});
-  addStories(held, true);
+  addStories(held, $("stories").firstChild);
   held = [];
 }
 
-function drawFeed(news) {
+function drawFeed(news, quiet) {
   const list = news.stories || [];
   $("briefing").hidden = !list.length && !news.building && !inFeed.size;
   $("feed-when").textContent = news.building ? "looking for news..." : news.at ? "updated " + ago(news.at * 1000) : "";
@@ -1056,23 +1132,24 @@ function drawFeed(news) {
   if (now === drawn) return;
   drawn = now;
   const box = $("stories");
-  for (const ghost of box.querySelectorAll(".ghost")) ghost.remove();
-  // The first fill runs down the page. After it, what is new comes in at
-  // the top; for a reader who is further down it waits behind a small sign.
-  if (!inFeed.size) filling = true;
+  if (!inFeed.size && coming !== "asked") coming = "fill";
   const fresh = list.filter(s => !inFeed.has(s.url));
   for (const s of fresh) inFeed.add(s.url);
-  if (filling) addStories(fresh, false);
-  else if (fresh.length && scroll.scrollTop > 260) {
+  for (const wait of box.querySelectorAll(".ghost:not(.top)")) wait.remove();
+  if (coming === "fill") {
+    addStories(fresh, null, quiet);
+    // Places to wait in for what is still being read.
+    if (news.building) for (let n = 0; n < 3; n++) box.appendChild(ghost(false));
+  } else if (coming === "asked") {
+    addStories(fresh, box.querySelector(".ghost.top"));
+  } else if (fresh.length) {
     held = fresh.concat(held);
     $("feed-new").textContent = held.length + (held.length === 1 ? " new story" : " new stories");
     $("feed-new").hidden = false;
-  } else if (fresh.length) addStories(fresh, true);
-  if (!news.building) filling = false;
-  // Places to wait in, only while there is nothing to read yet.
-  if (news.building && !box.firstChild) for (let n = 0; n < 3; n++) {
-    const wait = box.appendChild(el("article", "story ghost"));
-    for (const part of ["a", "b", "c"]) wait.appendChild(el("i", part));
+  }
+  if (!news.building) {
+    for (const wait of box.querySelectorAll(".ghost")) wait.remove();
+    coming = "";
   }
 }
 
@@ -1292,10 +1369,16 @@ async function showMail(change, fresh) {
 
 async function remakeFeed() {
   if (watching) return;
-  // What is on the page stays: the new stories come in above it.
+  // Asked for by hand: places to wait in open at the top, and the new
+  // stories take them one by one. What was on the page stays under them.
   more.done = false;
+  coming = "asked";
+  drawn = "";
   $("feed-when").textContent = "looking for news...";
   $("feed-make").classList.add("busy");
+  for (const wait of $("stories").querySelectorAll(".ghost")) wait.remove();
+  for (let n = 0; n < 3; n++) $("stories").prepend(ghost(true));
+  scroll.scrollTo({top: 0, behavior: "smooth"});
   try { await api("feed", {rebuild: true}); } catch (e) { /* the old one comes back with the next look */ }
   watchFeed();
 }
@@ -1418,7 +1501,7 @@ function storyCard(story, lead) {
     if (stop) return;
     act("ask", story);
     drawer(false);
-    ask("Tell me more about this: " + story.title);
+    ask("Tell me more about this: " + story.title, true);
   });
   return card;
 }
@@ -1482,7 +1565,7 @@ async function readStory(story) {
     act("ask", story);
     closeReader();
     drawer(false);
-    ask("Tell me more about this: " + story.title);
+    ask("Tell me more about this: " + story.title, true);
   });
   const site = foot.appendChild(el("a"));
   site.href = /^https?:\/\//.test(story.url) ? story.url : "#";
@@ -1544,35 +1627,44 @@ async function showKept() {
   drawKept();
 }
 
-async function welcome() {
-  const d = new Date(), h = d.getHours();
-  $("day").textContent = LONG_DAYS[d.getDay()] + ", " + d.getDate() + " " + LONG_MONTHS[d.getMonth()];
+// The first screen as it was shown last, kept in this browser, so the page
+// is whole at once the next time it opens. The board then says what is new.
+const START = "oraspi.start";
+function paintStart(got, quiet) {
+  const greet = $("greet"), h = new Date().getHours();
   const part = h < 5 ? "Still up" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
-  const greet = $("greet");
-  greet.textContent = part + ".";
-  let facts = [], docs = [];
-  try {
-    facts = (await (await api("memory")).json()).facts;
-    docs = (await (await api("docs")).json()).docs.filter(doc => doc.name !== "internet/answers");
-  } catch (e) { /* the greeting stays plain */ }
+  greet.textContent = part + (got.name ? ", " : ".");
+  if (got.name) { greet.appendChild(el("em", "", got.name)); greet.append("."); }
+  $("figures").textContent = "";
+  figure(got.facts, "things I know about you");
+  figure(got.docs, got.docs === 1 ? "file of yours" : "files of yours");
+  drawn = "";
+  drawFeed(got.feed || {}, quiet);
+}
+
+async function welcome() {
+  const d = new Date();
+  $("day").textContent = LONG_DAYS[d.getDay()] + ", " + d.getDate() + " " + LONG_MONTHS[d.getMonth()];
+  if (!inFeed.size) {
+    let old = null;
+    try { old = JSON.parse(localStorage.getItem(START)); } catch (e) { /* nothing kept */ }
+    if (old && Date.now() - old.at < 6 * 3600000) { kept = old.saved || []; paintStart(old, true); }
+    else $("greet").textContent = "";
+  }
+  let got;
+  try { got = await (await api("start")).json(); } catch (e) { return; }
+  const facts = got.facts || [], docs = (got.docs || []).filter(doc => doc.name !== "internet/answers"), news = got.feed || {};
+  kept = got.saved || [];
   // The name, as the memory holds it.
   const named = facts.filter(f => f.group === "me").sort((a, b) => a.id - b.id).map(f => f.text.match(/^The user's name is ([A-Za-z][\w'-]*)/)).find(Boolean);
-  if (named) {
-    greet.textContent = part + ", ";
-    greet.appendChild(el("em", "", named[1][0].toUpperCase() + named[1].slice(1)));
-    greet.append(".");
-  }
-  $("figures").textContent = "";
-  figure(facts.length, "things I know about you");
-  figure(docs.length, docs.length === 1 ? "file of yours" : "files of yours");
+  const now = {at: Date.now(), name: named ? named[1][0].toUpperCase() + named[1].slice(1) : "", facts: facts.length,
+               docs: docs.length, saved: kept, feed: {at: news.at, stories: news.stories || []}};
+  paintStart(Object.assign({}, now, {feed: news}), true);
+  // Only a finished first page is kept: one that is still being made changes.
+  if (!news.building) try { localStorage.setItem(START, JSON.stringify(now)); } catch (e) { /* no room: no harm */ }
   // Subjects the owner comes back to, newest first.
   const subjects = facts.map(f => f.text.match(/^The user often asks about (.+?)\.?$/)).filter(Boolean)
                         .map(m => m[1]).filter(t => !/^(self|me|myself)$/.test(t)).reverse().slice(0, 2);
-  let news = {};
-  try { news = await (await api("feed")).json(); } catch (e) { /* no briefing, the rest still shows */ }
-  await loadKept();
-  drawn = "";
-  drawFeed(news);
   if (news.building) watchFeed();
   // What to ask: first what was thought up for the owner, then what always fits.
   always = subjects.map(t => ["What is new in " + t + "?", "you often ask"]);
@@ -1587,15 +1679,14 @@ let always = [];
 function drawIdeas(mine) {
   const box = $("ideas"), had = new Set();
   box.textContent = "";
-  mine.concat(always).filter(([ask_]) => !had.has(ask_) && had.add(ask_)).slice(0, 6).forEach(([ask_, why]) => {
+  mine.concat(always).filter(([ask_]) => !had.has(ask_) && had.add(ask_)).slice(0, 10).forEach(([ask_, why]) => {
     const b = box.appendChild(el("button"));
     b.type = "button";
     b.appendChild(el("span", "", why));
     b.appendChild(el("b", "", ask_.replace(/^Tell me more about this: /, "")));
-    b.appendChild(icon("arrow"));
     // The box keeps the cursor while a line is pressed.
     b.addEventListener("mousedown", e => e.preventDefault());
-    b.addEventListener("click", () => { suggest(false); if (!stop) ask(ask_); });
+    b.addEventListener("click", () => { suggest(false); if (!stop) ask(ask_, true); });
   });
 }
 
@@ -1604,8 +1695,27 @@ function drawIdeas(mine) {
 function fitSuggest() {
   if ($("suggest").hidden) return;
   const view = window.visualViewport, top = $("composer").getBoundingClientRect().top - (view ? view.offsetTop : 0);
-  $("suggest").style.maxHeight = Math.max(120, Math.min(440, top - 18)) + "px";
+  // All the room between the top bar and the box is theirs, on any screen.
+  $("suggest").style.maxHeight = Math.max(120, top - 58) + "px";
+  spin();
 }
+
+// The ideas turn like a wheel: the one next to the box is full, and the
+// ones further up get smaller and paler until they are gone.
+function spin() {
+  const box = $("ideas"), frame = box.getBoundingClientRect();
+  if (!frame.height) return;
+  for (const b of box.children) {
+    if (b.hidden) continue;
+    const r = b.getBoundingClientRect(), far = Math.min(1, Math.max(0, (frame.bottom - r.bottom) / frame.height));
+    const under = Math.min(1, Math.max(0, (r.bottom - frame.bottom) / r.height));
+    // The five nearest stay clear; the fading starts above them.
+    const high = Math.min(1, Math.max(0, (frame.bottom - r.bottom - 5 * r.height) / (2.5 * r.height)));
+    b.style.opacity = Math.max(0, 1 - high * .85 - under * .8).toFixed(2);
+    b.style.transform = "scale(" + (1 - high * .07).toFixed(3) + ")";
+  }
+}
+$("ideas").addEventListener("scroll", () => requestAnimationFrame(spin), {passive: true});
 if (window.visualViewport) for (const what of ["resize", "scroll"]) visualViewport.addEventListener(what, fitSuggest);
 
 let ideasAt = 0;
@@ -1627,6 +1737,11 @@ function suggest(on) {
   // The keyboard of a phone comes up a moment later.
   if (show) for (const wait of [150, 400, 800]) setTimeout(fitSuggest, wait);
   // The rest of the page steps back while the ideas are open.
+  if (!show && document.body.classList.contains("asking")) {
+    // The press that closed the ideas must not reach the page behind them.
+    document.body.classList.add("guard");
+    setTimeout(() => document.body.classList.remove("guard"), 350);
+  }
   document.body.classList.toggle("asking", show);
   if (!show || Date.now() - ideasAt < 20000) return;
   ideasAt = Date.now();
@@ -1879,12 +1994,13 @@ function redraw() {
   down(true);
 }
 
-async function ask(msg) {
-  $("suggest").hidden = true;
-  document.body.classList.remove("asking");
+// made: the request comes from a button (a story, an idea), not from the
+// owner's own words, so the assistant learns nothing about the owner from it.
+async function ask(msg, made) {
+  suggest(false);
   hello.hidden = true;
   document.body.classList.add("talk");
-  turns.push({role: "user", content: msg, time: now()});
+  turns.push(made ? {role: "user", content: msg, time: now(), made: true} : {role: "user", content: msg, time: now()});
   drawUser(msg);
   const turn = log.appendChild(el("div", "turn ai"));
   const out = turn.appendChild(el("div", "said"));
@@ -1899,7 +2015,7 @@ async function ask(msg) {
   busy(true);
   try {
     // Only what the assistant needs: not the notes kept for the page.
-    const sent = mine.map(t => ({role: t.role, content: t.content, time: t.time}));
+    const sent = mine.map(t => ({role: t.role, content: t.content, time: t.time, made: t.made}));
     const res = await api("chat", {messages: sent, rich: true}, halt.signal);
     if (!res.ok) throw new Error("the server answered " + res.status);
     const reader = res.body.getReader(), dec = new TextDecoder();
@@ -1963,7 +2079,22 @@ function fresh() {
     keepAll();
   }
   redraw();
-  text.focus();
+  newPage();
+}
+
+// A new conversation starts on a new first page: at the top, with stories
+// that were not shown yet. When there are none, the ones from before stay.
+async function newPage() {
+  scroll.scrollTop = 0;
+  if (!inFeed.size || watching || more.busy) return;
+  const old = [...$("stories").children];
+  held = [];
+  $("feed-new").hidden = true;
+  $("stories").textContent = "";
+  resetMore();
+  await loadMore();
+  if (!$("more-stories").firstChild) $("stories").append(...old);
+  scroll.scrollTop = 0;
 }
 
 function openChat(id) {
@@ -2048,7 +2179,8 @@ async function showFiles() {
 
 const list = $("facts"), NEW = "new group...";
 let target = "other", got = {facts: [], groups: []};
-const open = new Set(["me"]);
+// Every group starts open; the ones the owner closed stay closed.
+const shut = new Set();
 
 // A list of groups to choose from. "new group..." turns it into a field for
 // a name. pick(name) is called with the choice.
@@ -2079,18 +2211,22 @@ async function change(body) {
 
 function drawMemory() {
   const want = $("find").value.trim().toLowerCase();
+  let groups = 0;
   list.textContent = "";
   for (const g of got.groups) {
     const mine = got.facts.filter(f => f.group === g && (!want || f.text.toLowerCase().includes(want)));
     if (!mine.length) continue;
     const part = list.appendChild(el("details"));
-    part.open = want ? true : open.has(g);
-    part.addEventListener("toggle", () => { if (want) return; if (part.open) open.add(g); else open.delete(g); });
+    part.open = want ? true : !shut.has(g);
+    part.addEventListener("toggle", () => { if (want) return; if (part.open) shut.delete(g); else shut.add(g); });
     const top = part.appendChild(el("summary"));
     top.append(icon("go"), g);
     top.appendChild(el("span", "", String(mine.length)));
-    for (const f of mine) {
-      const row = part.appendChild(el("div", "fact")), field = row.appendChild(el("textarea", "field"));
+    groups++;
+    mine.forEach((f, n) => {
+      const row = part.appendChild(el("div", "fact"));
+      row.appendChild(el("i", "n", String(n + 1)));
+      const field = row.appendChild(el("textarea", "field"));
       field.rows = 1;
       field.value = f.text;
       field.setAttribute("aria-label", "A note about you");
@@ -2111,8 +2247,10 @@ function drawMemory() {
       gone.title = "Remove";
       gone.appendChild(icon("x"));
       gone.addEventListener("click", () => change({forget: f.id}));
-    }
+    });
   }
+  const all = got.facts.length;
+  $("facts-sum").textContent = want ? "" : (all === 1 ? "1 fact" : all + " facts") + " in " + (groups === 1 ? "1 group" : groups + " groups");
   if (!list.firstChild) list.appendChild(el("div", "empty", got.facts.length ? "Nothing fits the search." : "Nothing yet. Tell me about yourself."));
 }
 
@@ -2137,8 +2275,46 @@ async function showProfile(make) {
   button.textContent = "Put it together again";
 }
 
+// What oraspi-compact did to the memory: doubles removed, sentences made
+// clear, facts moved to their group.
+const TIDY = {rewrite: "made clear", merge: "joined", merged: "joined into another", group: "moved", drop: "removed", undo: "undone"};
+async function showTidy() {
+  let got;
+  try { got = await (await api("compact")).json(); } catch (e) { return; }
+  const last = got.last || {}, sum = (last.rewrite || 0) + (last.merge || 0) + (last.group || 0) + (last.drop || 0);
+  $("tidy-when").textContent = got.error ? "" : got.running ? "working..." : got.at ? ago(got.at * 1000) : "soon";
+  $("tidy-note").textContent = got.error ? got.error
+    : (got.at ? "The last round changed " + (sum === 1 ? "1 fact" : sum + " facts") + ": " + (last.rewrite || 0) + " made clear, "
+        + (last.merge || 0) + " joined, " + (last.group || 0) + " moved, " + (last.drop || 0) + " removed. "
+      : "The memory is gone over every six hours: doubles go, unclear sentences are made clear, facts move to their group. ")
+      + (got.note ? got.note[0].toUpperCase() + got.note.slice(1) + "." : "");
+  $("tidy-run").disabled = !!got.running;
+  $("tidy-undo").hidden = !got.undo;
+  const box = $("tidy-log");
+  box.textContent = "";
+  for (const c of (got.log || []).slice(0, 30)) {
+    const row = box.appendChild(el("div", "change"));
+    row.appendChild(el("b", "", TIDY[c.do] || c.do));
+    row.appendChild(el("span", "was", c.was || ""));
+    const now = c.text || (c.do === "group" ? c.from + " to " + c.group : c.why || "");
+    if (now) row.appendChild(el("span", "now", now));
+  }
+  if (got.running) setTimeout(() => { if (!$("p-facts").hidden) showTidy(); }, 3000);
+}
+$("tidy-run").addEventListener("click", async () => {
+  $("tidy-run").disabled = true;
+  $("tidy-when").textContent = "working...";
+  try { await api("compact", {run: true}); } catch (e) { /* the state says what happened */ }
+  setTimeout(async () => { await showTidy(); showMemory(); }, 2500);
+});
+$("tidy-undo").addEventListener("click", async () => {
+  try { await api("compact", {undo: true}); } catch (e) { /* the state says what happened */ }
+  showMemory();
+});
+
 async function showMemory() {
   showProfile(false);
+  showTidy();
   try { got = await (await api("memory")).json(); }
   catch (e) { list.textContent = ""; list.appendChild(el("div", "empty", e.message)); return; }
   if (!got.groups.includes(target)) got.groups.push(target);
@@ -2243,7 +2419,7 @@ document.addEventListener("touchstart", e => {
 // On a phone the panel comes with the finger: it is pulled in from the right
 // and pushed back out, and lets go to the side it is nearer to.
 document.addEventListener("touchmove", e => {
-  if (!swipe || innerWidth > 720 || !$("reader").hidden || !$("lock").hidden) return;
+  if (!swipe || innerWidth > 720 || !$("reader").hidden || !$("lock").hidden || document.body.classList.contains("asking")) return;
   const dx = e.touches[0].clientX - swipe.x, dy = e.touches[0].clientY - swipe.y, panel = $("panel");
   if (!swipe.way) {
     if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
@@ -2286,6 +2462,70 @@ document.addEventListener("touchend", e => {
   }
 }, {passive: true});
 
+// The ideas over the message box go away with a pull down, on them or on
+// the dimmed page, and they come along with the finger.
+let away = null;
+for (const part of [$("dim"), $("suggest")]) {
+  part.addEventListener("touchstart", e => {
+    away = e.touches.length === 1 && Math.abs($("ideas").scrollTop) <= 1 ? {y: e.touches[0].clientY, dy: 0} : null;
+  }, {passive: true});
+  part.addEventListener("touchmove", e => {
+    if (!away) return;
+    away.dy = e.touches[0].clientY - away.y;
+    if (away.dy < 6) return;
+    if (e.cancelable) e.preventDefault();
+    $("suggest").style.transition = "none";
+    $("suggest").style.transform = "translateY(" + away.dy * .6 + "px)";
+    $("suggest").style.opacity = Math.max(.2, 1 - away.dy / 220);
+  }, {passive: false});
+  const end = () => {
+    const far = away && away.dy > 50;
+    away = null;
+    $("suggest").style.transition = $("suggest").style.transform = $("suggest").style.opacity = "";
+    if (far) { text.blur(); suggest(false); }
+  };
+  part.addEventListener("touchend", end, {passive: true});
+  part.addEventListener("touchcancel", end, {passive: true});
+}
+
+// A story that is at its top is pulled down with the finger to close it,
+// so one hand is enough. Let go early and it springs back.
+let pull = null;
+const sheet = $("reader").querySelector("article");
+sheet.addEventListener("touchstart", e => {
+  pull = e.touches.length === 1 && $("reader-body").scrollTop <= 0
+    ? {x: e.touches[0].clientX, y: e.touches[0].clientY, at: Date.now(), dy: 0, live: false} : null;
+}, {passive: true});
+sheet.addEventListener("touchmove", e => {
+  if (!pull) return;
+  const dx = e.touches[0].clientX - pull.x, dy = e.touches[0].clientY - pull.y;
+  if (!pull.live) {
+    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+    if (dy <= 0 || Math.abs(dx) > dy || $("reader-body").scrollTop > 0) { pull = null; return; }
+    pull.live = true;
+    sheet.style.transition = $("reader").style.transition = "none";
+  }
+  if (e.cancelable) e.preventDefault();
+  pull.dy = Math.max(0, dy);
+  sheet.style.transform = "translateY(" + pull.dy + "px)";
+  $("reader").style.opacity = Math.max(.35, 1 - pull.dy / (sheet.offsetHeight * 1.2));
+}, {passive: false});
+function endPull() {
+  if (!pull || !pull.live) { pull = null; return; }
+  const away = pull.dy > sheet.offsetHeight * .25 || (Date.now() - pull.at < 350 && pull.dy > 60);
+  pull = null;
+  sheet.style.transition = "transform .28s cubic-bezier(.2, .8, .2, 1)";
+  $("reader").style.transition = "opacity .28s";
+  sheet.style.transform = away ? "translateY(105%)" : "";
+  $("reader").style.opacity = away ? 0 : "";
+  setTimeout(() => {
+    if (away) closeReader();
+    sheet.style.transition = sheet.style.transform = $("reader").style.transition = $("reader").style.opacity = "";
+  }, 290);
+}
+sheet.addEventListener("touchend", endPull, {passive: true});
+sheet.addEventListener("touchcancel", endPull, {passive: true});
+
 $("close").addEventListener("click", () => drawer(false));
 $("feed-new").addEventListener("click", showHeld);
 $("close-home").addEventListener("click", () => drawer(false));
@@ -2320,6 +2560,13 @@ loadStarred();
 $("saved-open").addEventListener("click", () => drawer(true, "p-saved"));
 $("fresh").addEventListener("click", fresh);
 $("past").addEventListener("click", e => { e.stopPropagation(); listChats(); });
+// A press beside the open list only closes it: it does not also reach what is under it.
+document.addEventListener("click", e => {
+  if ($("chats").hidden || $("chats").contains(e.target) || e.target.closest("header")) return;
+  $("chats").hidden = true;
+  e.preventDefault();
+  e.stopPropagation();
+}, true);
 document.addEventListener("click", e => { if (!$("chats").contains(e.target)) $("chats").hidden = true; });
 redraw();
 

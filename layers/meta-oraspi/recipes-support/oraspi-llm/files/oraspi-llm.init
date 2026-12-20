@@ -10,6 +10,7 @@
 #   llama-server   the model, on 127.0.0.1:8080
 #   oraspi-brain   the assistant and its chat page, on 127.0.0.1:8081
 #   oraspi-osint   the web search for the assistant, on 127.0.0.1:8082
+#   oraspi-compact keeps the memory of the assistant tidy, on 127.0.0.1:8083
 # And as root, also without a model:
 #   oraspi-pair    lets a new computer add its SSH key with the password, on port 8022
 # oraspi-keep runs each of them and starts it again when it stops. The
@@ -25,6 +26,8 @@ NAMES=/usr/sbin/oraspi-names
 NAMES_PID=/run/oraspi-names.pid
 OSINT=/usr/sbin/oraspi-osint
 OSINT_PID=/run/oraspi-osint.pid
+COMPACT=/usr/sbin/oraspi-compact
+COMPACT_PID=/run/oraspi-compact.pid
 KEEP=/usr/sbin/oraspi-keep
 PAIR_PID=/run/oraspi-pair.pid
 
@@ -42,6 +45,7 @@ stop_one() {
 
 stop() {
     stop_one $NAMES_PID oraspi-names
+    stop_one $COMPACT_PID oraspi-compact
     stop_one $BRAIN_PID oraspi-brain
     stop_one $OSINT_PID oraspi-osint
     stop_one $PIDFILE llama-server
@@ -75,6 +79,7 @@ start)
     fi
     start-stop-daemon -S -q -b -m -p $OSINT_PID -c llm -x $KEEP -- http://127.0.0.1:8082/health $OSINT
     start-stop-daemon -S -q -b -m -p $BRAIN_PID -c llm -x $KEEP -- http://127.0.0.1:8081/limits $BRAIN
+    start-stop-daemon -S -q -b -m -p $COMPACT_PID -c llm -x $KEEP -- http://127.0.0.1:8083/health $COMPACT
     ;;
 stop)
     stop

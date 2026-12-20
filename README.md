@@ -335,6 +335,7 @@ kept, so it can be used in scripts.
 | `oraspi-llm lan on` | Open the assistant and the model API to the local network over HTTPS. `off` closes it. |
 | `oraspi-llm remote URL MODEL [TOOL [ROUTER]]` | Use a bigger model on the internet for messages that are not about you. `off` removes it. |
 | `oraspi-llm share on\|off` | Let the remote model see the facts of the memory that fit a question. Off by default. |
+| `oraspi-llm compact` | Show what `oraspi-compact` did to the memory. `now` starts a round, `undo` puts back the facts of before the last round. |
 | `/etc/init.d/oraspi-llm restart` | Restart the model server and the assistant. `stop` frees their RAM. |
 | `wpa_cli status` | Show the Wi-Fi connection. |
 | `ip addr` | Show the IP addresses. |
@@ -525,10 +526,35 @@ The files are never sent. The sorting also fills the memory, on the board:
   share a word with it, not the whole memory.
 - **Context.** The sorting sees the two turns before a message, so "save
   this" keeps what was said just before.
-- **Your own hand.** The **Memory** button on the chat page opens a panel
-  with all facts by group. Change a line and press Enter, move it to another
-  group, remove it, search, or add a note of your own (an account, an
-  address). A group can be one of your own: choose "new group...".
+- **Only what you said.** A model reads much into a message, so the board
+  checks every fact before it is kept. A fact comes only from a message
+  that you typed and in which you speak of yourself ("I", "my", "we"), and
+  at least half of its words must be yours. A request that a button made,
+  such as "tell me more" on a story or an idea, teaches nothing about you:
+  it holds the words of a headline, not yours. A fact about who you are
+  (name, age, home) needs you as the one who speaks, and it takes the
+  place of an older one only when the message names what changes: "my
+  name is ..." may change the name, a question about the news may not.
+  What you wrote by hand is never replaced. What you read and ask about
+  is learned apart from this, as interests.
+- **Your own hand.** **Facts** in the panel lists every fact by group, in
+  order and numbered, with the count of each group. Change a line and
+  press Enter, move it to another group, remove it, search, or add a note
+  of your own (an account, an address). A group can be one of your own:
+  choose "new group...". **Memory** shows the picture made from them.
+- **Kept tidy.** A service of its own, `oraspi-compact`, goes over the
+  memory every six hours. On the board it removes facts that say the same
+  in the same words. With `oraspi-llm share on` a remote model also reads
+  the facts that are new or changed: it may make an unclear sentence
+  clear, move a fact to the right group, join two facts that say the same,
+  and drop a line that is no fact about you. The service checks each
+  change before it is made: a new sentence may lose no name, no number and
+  no "not", and may bring in almost no new word; notes of your own hand
+  are only moved, never rewritten or dropped; and only a few facts may go
+  in one round. A fact that was looked at is not sent again until it
+  changes. Under **Kept tidy** in the Facts section you see what was
+  changed, start a round, and undo the last one; the facts of the last ten
+  rounds are kept in `/data/brain/compact.d`.
 - **One picture.** With `oraspi-llm share on`, a remote model joins the
   facts into a profile: who you are, the people around you and what you do
   together, work and study in order of time, daily life, interests, places
@@ -556,8 +582,9 @@ when the service refuses a request, the board answers by itself.
 
 #### The chat page
 
-Answers on the chat page come as formatted text: lists,
-tables for things that compare, code. Under each answer are the model, the
+Answers on the chat page are written as plain explaining text, with a list
+for real steps, a table only when the answer is a grid of several things
+with the same fields, and code. Under each answer are the model, the
 web pages it used as links, what went into the memory, and the time it
 took. It fits a phone and follows the light or dark setting of the device.
 **New chat** starts a conversation with a context of its own; the last
@@ -571,11 +598,16 @@ copy it, ask the question again or remove it.
 
 The header has four buttons: a new conversation, the last conversations,
 the kept answers, and the panel. The panel is a menu in groups: about you
-(**Memory**, **Files**), reading (**Interests**, **Stories**, **Answers**),
+(**Memory**, **Facts**, **Files**), reading (**Interests**, **Stories**, **Answers**),
 accounts (**Following**, **Mail**) and privacy (**Lock**). On a phone it
 comes in from the right and follows the finger: swipe left on the page to
 pull it in, swipe right to go back or push it out. The colours of the glow
 behind the first screen change at every visit.
+
+The first screen is whole at once: the browser keeps the last one (for six
+hours) and paints it before the board answers, the board sends what the
+screen needs in one packed answer, and a page that did not change is not
+loaded again.
 
 The first screen is made for you:
 
@@ -589,12 +621,15 @@ The first screen is made for you:
   were shown before stay out, so every refresh brings other areas and other
   news. All branches are searched at the same time: the headlines show as
   soon as a search comes back, and the written stories take their place.
-  After a refresh the new stories come in at the top; when you are further
-  down the page they wait behind a small sign until you press it. It needs
-  `oraspi-llm share on`.
-- **What to ask.** A press on the empty message box opens a short list of
-  requests over it, and the page behind steps back. While you type, the
-  list narrows down to the requests that fit your words.
+  A story on the page never changes its place by itself. After a press on
+  **Refresh**, places to wait in open at the top and the new stories take
+  them; stories that come without being asked for wait behind a small sign
+  until you press it. A new conversation starts on a new first page, with
+  stories that were not shown yet. It needs `oraspi-llm share on`.
+- **What to ask.** A press on the empty message box opens a list of up to
+  ten requests over it, in the room the screen has left, fading as they
+  go up, and the page behind steps back and takes no press. While you type, the list narrows down to the requests that fit your
+  words. A press beside it or a pull down puts it away.
   The list follows what you did last: the stories you read or kept, the
   branches you read most, one corner that is new to you, then the requests
   the remote model thought up with the layout.
@@ -604,7 +639,8 @@ The first screen is made for you:
   sheet has buttons to keep the story, to ask the assistant about it and to
   open the site. The board reads only pages that are stories of the briefing
   or kept ones, never an address on the home network. A site that refuses
-  to be read shows a note and the button to open it.
+  to be read shows a note and the button to open it. On a phone, a pull
+  down from the top of the story closes it.
 - **Three days on the shelf.** Every story a search brings is kept for
   three days, shown or not. A round that brings little new, or a search
   that does not answer, is filled from the shelf with stories that were not
@@ -981,7 +1017,7 @@ layers/meta-oraspi/       this project's Yocto layer
   recipes-core/images/        oraspi-image: the full package list
   recipes-core/oraspi-ota/    update tool on the board (oraspi-ota)
   recipes-support/llama-cpp/  llama-server, pinned, with one patch
-  recipes-support/oraspi-llm/ model tool (oraspi-llm), assistant (oraspi-brain), web search (oraspi-osint), /data
+  recipes-support/oraspi-llm/ model tool (oraspi-llm), assistant (oraspi-brain), web search (oraspi-osint), memory care (oraspi-compact), /data
   recipes-connectivity/       oraspi-config (Wi-Fi, SSH key), oraspi-network
   recipes-*/ (*.bbappend)     changes to busybox, the boot scripts, dropbear,
                               wpa_supplicant, curl, config.txt, fstab and the

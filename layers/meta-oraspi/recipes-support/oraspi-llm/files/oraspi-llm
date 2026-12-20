@@ -21,6 +21,8 @@
 #                                   more services beside the first one. A service
 #                                   that has no requests left rests, and the next
 #                                   one is asked. "main" is the first service.
+#   compact [now|undo]              what oraspi-compact did to the memory; go over
+#                                   it now; put back the facts of before the last round
 #   key add | list | remove N | password
 #                                   let one more computer log in: its public SSH
 #                                   key on standard input. Kept over updates.
@@ -420,6 +422,36 @@ cmd_lock() {
     esac
 }
 
+cmd_compact() {
+    url=http://127.0.0.1:8083
+    case "${1:-}" in
+    "")
+        curl -fsS -m 5 $url/state | python3 -c '
+import json, sys, time
+s = json.load(sys.stdin)
+last = s.get("last") or {}
+print("Memory tidied:", time.strftime("%Y-%m-%d %H:%M", time.localtime(s["at"])) if s.get("at") else "not yet",
+      "(running now)" if s.get("running") else "")
+if last:
+    print("Last round: %d facts, %d rewritten, %d joined, %d moved, %d removed" % (
+        last.get("facts", 0), last.get("rewrite", 0), last.get("merge", 0), last.get("group", 0), last.get("drop", 0)))
+if s.get("note"):
+    print("Note:", s["note"])
+' || die "oraspi-compact does not answer"
+        ;;
+    now)
+        curl -fsS -m 5 -X POST -d '{}' $url/run > /dev/null || die "oraspi-compact does not answer"
+        echo "Going over the memory now. See the result with: oraspi-llm compact"
+        ;;
+    undo)
+        curl -fsS -m 60 -X POST -d '{}' $url/undo | grep -q '"facts": [0-9]' \
+            || die "there is no round to undo"
+        echo "The facts are back as they were before the last round."
+        ;;
+    *) die "usage: oraspi-llm compact [now|undo]" ;;
+    esac
+}
+
 cmd=${1:-}
 [ $# -eq 0 ] || shift
 case "$cmd" in
@@ -429,6 +461,7 @@ provider) cmd_provider "$@" ;;
 key) cmd_key "$@" ;;
 share) cmd_share "$@" ;;
 lock) cmd_lock "$@" ;;
+compact) cmd_compact "$@" ;;
 lan)
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM

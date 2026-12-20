@@ -47,6 +47,10 @@ model on the board when that one found nothing or did not answer.
   GET  /story?url=  the article behind a story, to read on the page
   GET  /taste       what the owner cares about, by area and branch
   POST /taste       {"reset": true} forget what was learned from reading
+  GET  /start       what the first screen shows, in one answer: facts, files, news, kept stories
+  GET  /compact     what oraspi-compact did to the memory; POST {"run": true} or {"undo": true}
+  GET  /tidy/facts, POST /tidy/apply, /tidy/restore, /tidy/ask
+                    for oraspi-compact, from the board itself only
   GET  /ideas       what the owner could ask now, from what they read lately
   GET  /follow      the accounts whose posts come into the stream
   POST /follow      {"add": {"kind", "who"}}, {"remove": WHO} or {"x_key": KEY}
@@ -79,6 +83,7 @@ import email.utils
 import html
 import imaplib
 import http.client
+import gzip
 import hashlib
 import hmac
 import secrets
@@ -173,6 +178,8 @@ DAYS = {"Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday", "Thu": "Thursday"
 MONTHS = {"Jan": "January", "Feb": "February", "Mar": "March", "Apr": "April", "May": "May",
           "Jun": "June", "Jul": "July", "Aug": "August", "Sep": "September", "Oct": "October",
           "Nov": "November", "Dec": "December"}
+# The owner as the one who speaks, not as the one who is served ("tell me").
+SPEAKS = re.compile(r"\b(i|i'm|im|i've|ive|i'd|i'll|my|mine|myself|we|we're|we've|our|ours)\b", re.I)
 REMEMBER = re.compile(r"^\s*remember( that|:)?\s+(.{3,300})$", re.I | re.S)
 TIME = re.compile(r"\b(today|tonight|tomorrow|yesterday|now|day|date|time|when|week|weekend|month|year"
                         r"|morning|afternoon|evening|night|late|early|plan|schedule|remind|appointment"
@@ -415,10 +422,13 @@ FROM_FILES = ("These lines are from the user's own files. They are about the use
 PLAIN = ("You are a helpful assistant in a text terminal. Answer clearly and briefly: a few sentences, "
          "or a short list when it helps. Plain text only: no markdown, no emoji, no source marks. ")
 # For a client that shows Markdown, such as the chat page.
-RICH = ("You are a helpful assistant. Answer clearly and to the point, in Markdown that is easy to scan: "
-        "the answer itself first, short paragraphs, bold for the key words, a list for steps or separate "
-        "points, and a table when you compare things or give several items with the same fields (times, "
-        "prices, scores, options). A one line answer stays one line. No emoji, no source marks. ")
+RICH = ("You are a helpful assistant. Answer the way a knowledgeable person explains something to a friend: "
+        "the answer itself first, then clear sentences in short paragraphs that say why and how. Write "
+        "prose by default. Use bold for a few key words. Use a list only for real steps or for separate "
+        "items that do not read well as a sentence. Use a table only when the answer truly is a grid: "
+        "three or more things compared on the same two or more fields (a timetable, standings, prices "
+        "side by side), or when the user asks for one. Never put an explanation, a single thing, or "
+        "two things into a table. A one line answer stays one line. No emoji, no source marks. ")
 REMOTE_SYSTEM = ("%s"
                  "When you can search the web, do it for facts that may have changed. When you cannot and "
                  "you are not sure of a fact, say so.%s")
@@ -713,6 +723,10 @@ class Memory:
                 if (about and f.get("about") == about) or len(new & old) / len(new | old) >= 0.75:
                     if new == old:
                         return None
+                    # What the owner wrote by hand stands: nothing that the
+                    # assistant picks up by itself takes its place.
+                    if kind == "learned" and f.get("kind") == "said":
+                        return None
                     f.update(text=text, group=group if group != "other" else f.get("group", "other"))
                     self._save()
                     return f["id"]
@@ -725,6 +739,18 @@ class Memory:
                 facts.remove(learned[0] if learned else facts[0])
             self._save()
             return fact["id"]
+
+    def rival(self, text, about=""):
+        """The fact that add() would put this one in the place of, or None."""
+        about = " ".join(about.lower().split())[:40]
+        new = words(text)
+        if not new:
+            return None
+        for f in self.facts():
+            old = words(f["text"])
+            if (about and f.get("about") == about) or len(new & old) / len(new | old) >= 0.75:
+                return f if new != old else None
+        return None
 
     def regroup(self, groups):
         """Set the group of facts. groups: {number: group}."""
@@ -785,6 +811,39 @@ class Memory:
             self._save()
             return topics.get(topic) == 3
 
+    def tidy(self, changes):
+        """Changes by oraspi-compact: new words, another group, or a fact
+        removed. One is made only when the fact still says what the service
+        read ("was"). Returns the numbers of the facts that changed."""
+        done = []
+        with self.lock:
+            by_id = {f["id"]: f for f in self.data["facts"]}
+            for c in changes:
+                f = by_id.get(c.get("id"))
+                if not f or f["text"] != c.get("was"):
+                    continue
+                if c.get("drop") is True:
+                    self.data["facts"].remove(f)
+                elif isinstance(c.get("text"), str) and c["text"].strip():
+                    f.update(text=" ".join(c["text"].split())[:200])
+                elif group_name(c.get("group")):
+                    f.update(group=group_name(c["group"]), sorted=True)
+                else:
+                    continue
+                done.append(f["id"])
+            if done:
+                self._save()
+        return done
+
+    def restore(self, facts):
+        """Put back facts as oraspi-compact kept them before a round. Facts
+        that were learned since then stay."""
+        with self.lock:
+            old = {f["id"] for f in facts}
+            newer = [f for f in self.data["facts"] if f["id"] not in old and f["id"] > max(old, default=0)]
+            self.data["facts"] = sorted(facts + newer, key=lambda f: f["id"])
+            self._save()
+
     def forget(self, fact_id):
         with self.lock:
             before = len(self.data["facts"])
@@ -796,6 +855,17 @@ class Memory:
 
 
 memory = Memory()
+page_kept = {}
+
+
+def compact(path, post=False):
+    """Ask oraspi-compact, the service that keeps the memory tidy."""
+    try:
+        req = urllib.request.Request("http://127.0.0.1:8083" + path, b"{}" if post else None)
+        with urllib.request.urlopen(req, timeout=60) as res:
+            return json.load(res)
+    except (OSError, ValueError):
+        return {"error": "oraspi-compact does not answer"}
 learn_lock = threading.Lock()
 
 
@@ -856,7 +926,50 @@ prompts = collections.OrderedDict()
 prompts_lock = threading.Lock()
 
 
-def sort_message(conf, message, before):
+def own_words(message, before=(), typed=True):
+    """The words a fact about the owner may come from: a message that the
+    owner typed and in which they speak of themselves ("I", "my", "we").
+    A request that a button made, such as "tell me more" on a story, holds
+    the words of a headline, not of the owner: nothing is learned from it.
+    A very short message ("save this") points at the owner's turn before
+    it, which then counts too. Returns that text, or "" for no such words."""
+    if not typed:
+        return ""
+    text = message
+    if len(message.split()) <= 4:
+        text += " " + " ".join(t for r, t in list(before)[-2:] if r == "user")
+    return text if ABOUT_ME.search(text) else ""
+
+
+def holds(fact, about, group, mine):
+    """May this fact, which a model found, go into the memory? mine is the
+    owner's own text (see own_words).
+    - At least half of its words are the owner's.
+    - A fact about who the owner is (the group "me": name, age, home) needs
+      the owner as the one who speaks ("I", "my"), not only as the one who
+      is served ("tell me").
+    - Such a fact takes the place of an older one only when the message
+      names what changes: "my name is ..." may change the name, a message
+      about something else may not. A fact that fails here is not kept at
+      all, so the memory never holds two names.
+    What the owner wrote by hand is never replaced: see Memory.add."""
+    fw, mw = words(fact), words(mine)
+    if not fw or sum(any(same_word(f, m) for m in mw) for f in fw) * 2 < len(fw):
+        return False
+    old = memory.rival(fact, about)
+    if group != "me" and not (old and old.get("group") == "me"):
+        return True
+    if not SPEAKS.search(mine):
+        return False
+    if not old:
+        return True
+    said = set(re.findall(r"[a-z0-9]+", mine.lower()))
+    named = set(re.findall(r"[a-z0-9]+", about.lower())) | (
+        set(re.findall(r"[a-z0-9]+", old["text"].lower())) & set(re.findall(r"[a-z0-9]+", fact.lower())) - COMMON - {"user"})
+    return any(same_word(n, w) for n in named for w in said)
+
+
+def sort_message(conf, message, before, typed=True):
     """Let the model on the internet sort a message and fill the memory from
     it. Returns what route() returns, and as "memorized" the facts that are
     new to the memory. None when it fails."""
@@ -864,7 +977,11 @@ def sort_message(conf, message, before):
     if got is None:
         return None
     kept = []
-    said = REMEMBER.match(message)
+    # A model reads much into a message. A fact is kept only when the owner
+    # said it: in their own words and about themselves.
+    mine = own_words(message, before, typed)
+    got["facts"] = [f for f in got["facts"] if mine and holds(f[0], f[1], f[2], mine)]
+    said = REMEMBER.match(message) if typed else None
     if said and not got["facts"]:
         note = 'The user asked to remember: "%s"' % said.group(2).strip()
         kept += [note] if memory.add(note, "said", group=got["group"]) else []
@@ -1250,22 +1367,21 @@ def ideas_now():
     out, seen = [], set()
 
     def add(ask, why):
-        if ask.lower() not in seen and len(out) < 6:
+        if ask.lower() not in seen and len(out) < 10:
             seen.add(ask.lower())
             out.append({"ask": ask[:200], "why": why})
 
     now = time.time()
     for ev in reversed(lately):
-        if now - ev.get("at", 0) < 3 * 86400 and len(out) < 2:
+        if now - ev.get("at", 0) < 3 * 86400 and len(out) < 3:
             add("Tell me more about this: " + ev["title"], "you kept this" if ev["t"] == "star" else "you read this")
     tree = taste_tree()
     branches = [(b["like"], b["seen"], a["name"], b["name"]) for a in taste.table(tree) for b in a["branches"]]
-    for like, _, area, name in sorted(branches, reverse=True)[:2]:
+    for like, _, area, name in sorted(branches, reverse=True)[:3]:
         if like > 0.12:
             add("What is new in %s?" % name, "you read this a lot")
     fresh = [b for b in branches if b[1] < 6 and b[0] > -0.1 and b[2] != "Following"]
-    if fresh:
-        _, _, area, name = random.choice(fresh)
+    for _, _, area, name in random.sample(fresh, min(2, len(fresh))):
         add("Show me something interesting about %s." % name, "new for you")
     for idea in feed().get("ideas", []):
         add(idea.get("ask", ""), idea.get("why") or "for you")
@@ -2291,13 +2407,46 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def on_board(self):
+        """Is this a request of a program on the board itself? oraspi-compact
+        changes the memory through requests that nobody else may make."""
+        return self.client_address[0] in ("127.0.0.1", "::1")
+
     def reply(self, code, obj=None, body=None, ctype="application/json"):
         if obj is not None:
             body = json.dumps(obj).encode()
+        # Text travels packed: a third of the bytes, also on a weak Wi-Fi.
+        packed = len(body) > 1200 and "gzip" in self.headers.get("Accept-Encoding", "")
+        if packed:
+            body = gzip.compress(body, 5)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        if packed:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def page(self):
+        """The chat page, packed once and kept. A browser that has this very
+        page is told so and loads nothing."""
+        at = os.stat(PAGE).st_mtime_ns
+        if page_kept.get("at") != at:
+            with open(PAGE, "rb") as f:
+                data = f.read()
+            page_kept.update(at=at, tag='"%s"' % hashlib.sha1(data).hexdigest()[:16], plain=data,
+                             packed=gzip.compress(data, 9))
+        same = self.headers.get("If-None-Match") == page_kept["tag"]
+        packed = "gzip" in self.headers.get("Accept-Encoding", "")
+        body = b"" if same else page_kept["packed" if packed else "plain"]
+        self.send_response(304 if same else 200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        if packed and not same:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("ETag", page_kept["tag"])
+        self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(body)
 
@@ -2464,12 +2613,14 @@ class Handler(BaseHTTPRequestHandler):
         if not turns or turns[-1][0] != "user":
             raise ValueError("no user message")
         last = turns[-1][1]
+        # A request that a button of the page made is not the owner speaking.
+        typed = req["messages"][-1].get("made") is not True
         chat_at[0] = time.time()
         asked_taste(last)
         # With a model on the internet: it sorts the message first and
         # answers a general one itself.
         conf = remote_settings()
-        sorted_ = sort_message(conf, last, [(r, t) for r, t, _ in turns[-3:-1]]) if conf else None
+        sorted_ = sort_message(conf, last, [(r, t) for r, t, _ in turns[-3:-1]], typed) if conf else None
         more = sorted_["keywords"] if sorted_ else ""
         share = os.path.exists(SHARE)
         # The model on the internet can use many facts, the one here a few.
@@ -2479,7 +2630,7 @@ class Handler(BaseHTTPRequestHandler):
         # look for facts: the model here looks when the one on the internet
         # did not answer, or found nothing in a statement.
         after = None
-        if ABOUT_ME.search(last) and (not sorted_ or (not sorted_["facts"] and "?" not in last)):
+        if typed and ABOUT_ME.search(last) and (not sorted_ or (not sorted_["facts"] and "?" not in last)):
             after = learn_beside(last)
         # The kept answers are for when the internet is away.
         found = docs.search(last, more, answers=not sorted_)
@@ -2553,8 +2704,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
             if self.path in ("/", "/index.html"):
-                with open(PAGE, "rb") as f:
-                    self.reply(200, body=f.read(), ctype="text/html; charset=utf-8")
+                self.page()
             elif self.path == "/lock":
                 self.lock()
             elif not self.session():
@@ -2568,6 +2718,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {"areas": taste.table(taste_tree())})
             elif self.path == "/ideas":
                 self.reply(200, {"ideas": ideas_now()})
+            elif self.path == "/start":
+                # All that the first screen needs, in one answer.
+                self.reply(200, {"facts": [{"id": f["id"], "text": f["text"], "group": f.get("group", "other")}
+                                           for f in memory.facts()], "docs": docs.listing(), "feed": feed_now(),
+                                 "saved": saved()})
+            elif self.path == "/tidy/facts" and self.on_board():
+                self.reply(200, {"facts": memory.facts(), "groups": memory.groups(),
+                                 "share": bool(os.path.exists(SHARE) and remote_settings())})
+            elif self.path == "/compact":
+                self.reply(200, compact("/state"))
             elif self.path == "/follow":
                 self.reply(200, follow_list())
             elif self.path in ("/mail", "/mail?fresh=1"):
@@ -2632,6 +2792,24 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(200, {"forgotten": memory.forget(req["forget"])})
                 else:
                     self.reply(400, {"error": "add, edit or forget"})
+            elif self.path.startswith("/tidy/") and self.on_board():
+                req = json.loads(self.body())
+                if self.path == "/tidy/apply" and isinstance(req.get("changes"), list):
+                    self.reply(200, {"done": memory.tidy([c for c in req["changes"] if isinstance(c, dict)])})
+                elif self.path == "/tidy/restore" and isinstance(req.get("facts"), list) and all(
+                        isinstance(f, dict) and isinstance(f.get("id"), int) and isinstance(f.get("text"), str)
+                        and isinstance(f.get("kind"), str) for f in req["facts"]):
+                    memory.restore(req["facts"])
+                    self.reply(200, {"facts": len(req["facts"])})
+                elif self.path == "/tidy/ask" and isinstance(req.get("task"), str) and isinstance(req.get("text"), str):
+                    # The facts go to a model only when the owner allowed that.
+                    conf = remote_settings() if os.path.exists(SHARE) else None
+                    self.reply(200, {"answer": ask_json(conf, req["task"], req["text"], 3000) if conf else None})
+                else:
+                    self.reply(400, {"error": "apply, restore or ask"})
+            elif self.path == "/compact":
+                req = json.loads(self.body())
+                self.reply(200, compact("/undo" if req.get("undo") is True else "/run", True))
             elif self.path == "/starred":
                 req = json.loads(self.body(200000))
                 if isinstance(req.get("save"), dict):

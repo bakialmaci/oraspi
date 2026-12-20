@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+"""oraspi-compact: keeps the memory of the assistant tidy.
+
+The assistant gathers facts about its owner while they talk. Over time some
+say the same thing twice, some sit in the wrong part of life, some are
+broken sentences and some are no facts about the owner at all. This service
+goes over the memory every six hours, and when it is asked to:
+
+  1. On the board, without a model: facts that say the same in the same
+     words, and lines that are too short to mean anything, are removed.
+  2. With a model on the internet, only after "oraspi-llm share on": the
+     facts that are new or changed since the last round are read together
+     with the other facts of their group. The model may rewrite a sentence
+     that is hard to understand, move a fact to the right group, join two
+     facts that say the same, and drop a line that is no fact about the
+     owner. Every change is checked here before it is made (see sound()).
+
+A fact that was looked at is not sent again until it changes, so a round
+costs a request or two, and nothing when the memory did not change.
+
+The memory belongs to oraspi-brain, so this service never writes it: it
+reads and changes the facts through oraspi-brain on 127.0.0.1:8081, which
+answers these requests to this board only. Before a round changes anything
+the facts are copied to /data/brain/compact.d (the last ten rounds), each
+change is written to /data/brain/compact.log, and "undo" puts the last copy
+back.
+
+  GET  /health   answers when the service runs
+  GET  /state    when it ran, what it did, the last changes
+  POST /run      go over the memory now
+  POST /undo     put back the facts as they were before the last round
+
+It listens on 127.0.0.1:8083 only.
+"""
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+BRAIN = "http://127.0.0.1:8081"
+DIR = "/data/brain"
+STATE = DIR + "/compact.json"
+LOG = DIR + "/compact.log"
+COPIES = DIR + "/compact.d"
+EVERY = 6 * 3600
+BATCH = 60
+CALLS = 6           # requests to a model in one round, at most
+LOG_LINES = 400
+KEEP_COPIES = 10
+
+# Lines that other parts of the assistant read by their exact words.
+FIXED = ("The user often asks about ", "The user asked to remember: ")
+# Small words that carry no fact: a rewrite may add or lose them freely.
+STOP = set("the user users user's a an is are was were be been being has have had do does did of in on at to "
+           "and or as with for from by into about it its that this these those s their his her they he she who "
+           "which when while since until than then also very much many some any each every named called name "
+           "will would can could there here".split())
+NOT = re.compile(r"\b(?:not|no|never|none|nobody|nothing|without|cannot)\b|n't")
+
+TASK = (
+    "You tidy the memory that a personal assistant keeps about one person, the user. Below are facts, one a "
+    "line, as: NUMBER [GROUP] TEXT. A higher number is newer. Reply with JSON only: {\"changes\": [...]}. "
+    "Leave out every fact that is fine: most are. A change is one of:\n"
+    "{\"id\": N, \"do\": \"rewrite\", \"text\": \"...\"} when the sentence is broken, vague or hard to "
+    "understand. Write one clear sentence that starts with \"The user\". Keep every name, number, date and "
+    "place. Add nothing that the fact does not say.\n"
+    "{\"id\": N, \"do\": \"group\", \"group\": \"G\"} when it sits in the wrong group. G is one of: %s. me is "
+    "who the user is (name, age, where they live), life is habits and daily life.\n"
+    "{\"id\": N, \"do\": \"merge\", \"into\": M, \"text\": \"...\"} when N says the same as M, or a part of "
+    "it. text is one sentence with everything the two say; where they disagree, the newer one wins.\n"
+    "{\"id\": N, \"do\": \"drop\", \"why\": \"...\"} when it is not a fact about the user or their life (a "
+    "piece of a question, a fact about the world, words of the assistant) or it makes no sense.\n"
+    "When you are not sure, leave the fact as it is.")
+
+lock = threading.Lock()
+wake = threading.Event()
+state = {"at": 0, "due": 0, "running": False, "note": "", "last": {}, "checked": {}}
+
+
+def brain(path, body=None, wait=60):
+    """One request to the assistant. Returns the JSON answer."""
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(BRAIN + path, data, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=wait) as res:
+        return json.load(res)
+
+
+def keep(path, obj):
+    tmp = path + ".new"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(obj, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def save_state():
+    keep(STATE, {k: state[k] for k in ("at", "due", "note", "last", "checked")})
+
+
+def log(lines):
+    """Add changes to the log, and keep its newest part."""
+    try:
+        with open(LOG) as f:
+            old = f.readlines()
+    except OSError:
+        old = []
+    old += [json.dumps(line) + "\n" for line in lines]
+    tmp = LOG + ".new"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.writelines(old[-LOG_LINES:])
+    os.replace(tmp, LOG)
+
+
+def logged(most=40):
+    try:
+        with open(LOG) as f:
+            return [json.loads(line) for line in f.readlines()[-most:]][::-1]
+    except (OSError, ValueError):
+        return []
+
+
+def plain(text):
+    """A fact without capitals, signs and spaces: what it says, word for word."""
+    return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def mark(fact):
+    """A fact as it was when it was looked at."""
+    return hashlib.sha1((fact.get("group", "") + "\n" + fact["text"]).encode()).hexdigest()[:12]
+
+
+def content(text):
+    """The words of a fact that carry what it says, cut to their first part
+    so that "runs" and "running" count as one."""
+    return {w[:5] for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOP and len(w) > 2}
+
+
+def anchors(text):
+    """What a rewrite may never lose: the numbers and the names (words with
+    a capital that do not open the sentence)."""
+    found = set(re.findall(r"\d+(?:[.,:]\d+)*", text))
+    words = re.findall(r"[A-Za-z][A-Za-z'-]*", text)
+    return found | {w.lower() for w in words[1:] if w[0].isupper() and w.lower() not in STOP}
+
+
+def sound(new, olds):
+    """Is a sentence written by the model safe to put in the place of the
+    facts it was made from? It must be a short sentence, lose no name and no
+    number, and bring in almost no word that the facts did not have."""
+    if not isinstance(new, str):
+        return False
+    new = " ".join(new.split())
+    if not 8 <= len(new) <= 200:
+        return False
+    had = set().union(*(content(o) for o in olds))
+    now = content(new)
+    if not now or len(now - had) > max(1, len(now) // 4):
+        return False
+    # A "not" may not appear or vanish: that turns a fact around.
+    if bool(NOT.search(new.lower())) != any(NOT.search(o.lower()) for o in olds):
+        return False
+    low = new.lower()
+    return all(a in low for o in olds for a in anchors(o))
+
+
+def own(fact):
+    """Words of the owner's own hand, and lines that are read by their exact
+    words: the model does not get to change or remove these."""
+    return fact.get("kind") == "said" or fact["text"].startswith(FIXED)
+
+
+def by_hand(facts):
+    """The changes that need no model: doubles and empty lines."""
+    changes, seen = [], {}
+    for fact in sorted(facts, key=lambda f: -f["id"]):
+        key = plain(fact["text"])
+        if len(key.split()) < 2 and not own(fact):
+            changes.append({"id": fact["id"], "was": fact["text"], "drop": True, "do": "drop", "why": "too short"})
+        elif key in seen:
+            # Of two that say the same, the one of the owner's own hand stays,
+            # then the one that has a group, then the newer one.
+            other = seen[key]
+            rank = lambda f: (own(f), f.get("group", "other") != "other", f["id"])
+            gone = min(fact, other, key=rank)
+            if gone is other:
+                seen[key] = fact
+            changes.append({"id": gone["id"], "was": gone["text"], "drop": True, "do": "drop", "why": "said twice"})
+        else:
+            seen[key] = fact
+    return changes
+
+
+def batches(facts):
+    """The facts to show a model: those that are new or changed, group by
+    group, and beside them older facts of the same groups so that doubles
+    are seen. Small groups share a request."""
+    group = lambda f: f.get("group", "other")
+    todo = sorted((f for f in facts if state["checked"].get(str(f["id"])) != mark(f)), key=lambda f: (group(f), f["id"]))
+    out = []
+    for n in range(0, len(todo), BATCH * 2 // 3):
+        part = todo[n:n + BATCH * 2 // 3]
+        new, groups = {f["id"] for f in part}, {group(f) for f in part}
+        beside = [f for f in facts if group(f) in groups and f["id"] not in new and
+                  state["checked"].get(str(f["id"])) == mark(f)][-(BATCH - len(part)):]
+        out.append(sorted(part + beside, key=lambda f: (group(f), f["id"])))
+    return out
+
+
+def checked(batch, groups, got):
+    """The changes of a model for one batch, as far as they are safe."""
+    by_id = {f["id"]: f for f in batch}
+    out, used, joined, dropped = [], set(), 0, 0
+    # A model cannot empty the memory: a few joins and very few drops a batch.
+    most_joined, most_dropped = max(2, len(batch) * 3 // 10), max(1, len(batch) // 8)
+    for c in got.get("changes", []) if isinstance(got.get("changes"), list) else []:
+        if not isinstance(c, dict) or c.get("id") not in by_id or c["id"] in used:
+            continue
+        fact, do = by_id[c["id"]], c.get("do")
+        if do == "group":
+            if c.get("group") in groups and c["group"] != fact.get("group", "other"):
+                out.append({"id": fact["id"], "was": fact["text"], "group": c["group"], "do": "group",
+                            "from": fact.get("group", "other")})
+                used.add(fact["id"])
+        elif own(fact):
+            continue
+        elif do == "rewrite":
+            if sound(c.get("text"), [fact["text"]]) and plain(c["text"]) != plain(fact["text"]):
+                out.append({"id": fact["id"], "was": fact["text"], "text": " ".join(c["text"].split()), "do": "rewrite"})
+                used.add(fact["id"])
+        elif do == "merge":
+            into = by_id.get(c.get("into"))
+            if (into and into["id"] != fact["id"] and into["id"] not in used and not own(into)
+                    and joined < most_joined and sound(c.get("text"), [fact["text"], into["text"]])):
+                text = " ".join(c["text"].split())
+                out.append({"id": into["id"], "was": into["text"], "text": text, "do": "merge", "with": fact["text"]})
+                out.append({"id": fact["id"], "was": fact["text"], "drop": True, "do": "merged"})
+                used.update((fact["id"], into["id"]))
+                joined += 1
+        elif do == "drop" and dropped < most_dropped:
+            out.append({"id": fact["id"], "was": fact["text"], "drop": True, "do": "drop",
+                        "why": str(c.get("why", ""))[:80]})
+            used.add(fact["id"])
+            dropped += 1
+    return out
+
+
+def copy(got):
+    """Keep the facts as they are now, before a round changes them."""
+    os.makedirs(COPIES, mode=0o700, exist_ok=True)
+    keep(os.path.join(COPIES, "%d.json" % time.time()), got["facts"])
+    for old in sorted(os.listdir(COPIES))[:-KEEP_COPIES]:
+        os.remove(os.path.join(COPIES, old))
+
+
+def apply(changes, got, copied):
+    """Make changes through the assistant. Returns those it made."""
+    if not changes:
+        return []
+    if not copied[0]:
+        copy(got)
+        copied[0] = True
+    done = set(brain("/tidy/apply", {"changes": [{k: c[k] for k in ("id", "was", "text", "group", "drop") if k in c}
+                                                  for c in changes]})["done"])
+    made = [c for c in changes if c["id"] in done]
+    now = int(time.time())
+    log([dict({k: v for k, v in c.items() if k != "drop"}, at=now) for c in made])
+    return made
+
+
+def round_():
+    """Go over the memory once."""
+    got = brain("/tidy/facts")
+    copied, count = [False], {"rewrite": 0, "group": 0, "merge": 0, "drop": 0}
+    for c in apply(by_hand(got["facts"]), got, copied):
+        count["drop"] += 1
+    note, more = "", False
+    if got.get("share"):
+        got = brain("/tidy/facts")
+        parts = batches(got["facts"])
+        more = len(parts) > CALLS
+        for batch in parts[:CALLS]:
+            text = "\n".join("%d [%s] %s" % (f["id"], f.get("group", "other"), f["text"]) for f in batch)
+            try:
+                answer = brain("/tidy/ask", {"task": TASK % ", ".join(got["groups"]), "text": text}, 150).get("answer")
+            except (OSError, ValueError):
+                answer = None
+            if not isinstance(answer, dict):
+                note = "no model answered for a part of the memory: it is tried again next time"
+                continue
+            made = apply(checked(batch, got["groups"], answer), got, copied)
+            for c in made:
+                if c["do"] in count:
+                    count[c["do"]] += 1
+            # What was looked at is done, in the form it has now.
+            new = {c["id"]: c for c in made}
+            for f in batch:
+                c = new.get(f["id"], {})
+                if c.get("drop"):
+                    state["checked"].pop(str(f["id"]), None)
+                else:
+                    state["checked"][str(f["id"])] = mark(dict(f, text=c.get("text", f["text"]),
+                                                               group=c.get("group", f.get("group", "other"))))
+    else:
+        note = "sharing is off: only doubles are removed (oraspi-llm share on lets a model tidy the rest)"
+    left = {str(f["id"]) for f in brain("/tidy/facts")["facts"]}
+    state["checked"] = {k: v for k, v in state["checked"].items() if k in left}
+    now = int(time.time())
+    state.update(at=now, due=now + EVERY, note=note, last=dict(count, facts=len(left)))
+    if more:
+        # A big memory is gone over in parts: the next one in a quarter of an hour.
+        state.update(due=now + 900, note=note or "a part is done, the next part follows soon")
+
+
+def undo():
+    """Put back the facts as they were before the last round that changed
+    something. Returns how many facts that copy holds, or None."""
+    try:
+        name = sorted(os.listdir(COPIES))[-1]
+        with open(os.path.join(COPIES, name)) as f:
+            facts = json.load(f)
+    except (OSError, IndexError, ValueError):
+        return None
+    with lock:
+        brain("/tidy/restore", {"facts": facts})
+        os.remove(os.path.join(COPIES, name))
+        # They are as the owner wants them: do not change them again.
+        state["checked"] = {str(f["id"]): mark(f) for f in facts}
+        state["note"] = "the last round was undone"
+        save_state()
+        log([{"at": int(time.time()), "do": "undo", "id": 0, "was": "%d facts put back" % len(facts)}])
+    return len(facts)
+
+
+def worker():
+    while True:
+        # Six hours after the last round; the very first one two minutes
+        # after the start, when the assistant is up.
+        wake.wait(max(1, (state["due"] or time.time() + 120) - time.time()))
+        wake.clear()
+        with lock:
+            state["running"] = True
+            try:
+                round_()
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                # The assistant is not up, or the card is full: again in a quarter of an hour.
+                state.update(due=int(time.time()) + 900, note="could not finish: " + type(e).__name__)
+            state["running"] = False
+            try:
+                save_state()
+            except OSError:
+                pass
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/health":
+            self.reply(200, {"ok": True})
+        elif self.path == "/state":
+            self.reply(200, {"at": state["at"], "next": state["due"],
+                             "running": state["running"], "note": state["note"], "last": state["last"],
+                             "undo": bool(os.path.isdir(COPIES) and os.listdir(COPIES)), "log": logged()})
+        else:
+            self.reply(404, {"error": "not found"})
+
+    def do_POST(self):
+        self.rfile.read(min(int(self.headers.get("Content-Length", "0") or 0), 1000))
+        if self.path == "/run":
+            wake.set()
+            self.reply(200, {"started": True})
+        elif self.path == "/undo":
+            try:
+                self.reply(200, {"facts": undo()})
+            except (OSError, ValueError) as e:
+                self.reply(502, {"error": type(e).__name__})
+        else:
+            self.reply(404, {"error": "not found"})
+
+
+def main():
+    try:
+        with open(STATE) as f:
+            state.update({k: v for k, v in json.load(f).items() if k in ("at", "due", "note", "last", "checked")})
+    except (OSError, ValueError):
+        pass
+    threading.Thread(target=worker, daemon=True).start()
+    ThreadingHTTPServer(("127.0.0.1", 8083), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
