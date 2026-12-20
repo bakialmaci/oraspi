@@ -39,9 +39,9 @@
   header { display: flex; align-items: center; gap: 2px; padding: 5px max(12px, env(safe-area-inset-right)) 5px
            max(16px, env(safe-area-inset-left)); padding-top: max(5px, env(safe-area-inset-top)); z-index: 2;
            position: fixed; top: 0; left: 0; right: 0; border-bottom: 1px solid transparent;
-           transition: background .25s, border-color .25s, backdrop-filter .25s; }
-  body.moved header { background: color-mix(in srgb, var(--bg) 62%, transparent); border-bottom-color: var(--line);
-                      -webkit-backdrop-filter: saturate(1.6) blur(18px); backdrop-filter: saturate(1.6) blur(18px); }
+           transition: background .25s, border-color .25s; }
+  body.moved header { background: color-mix(in srgb, var(--bg) 74%, transparent); border-bottom-color: var(--line);
+                      -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
   /* The mark: a berry whose seeds are the nodes of a small network, with
      two leaves on top. It takes the colour of the visit, and goes pale when
      the board is silent. */
@@ -67,12 +67,14 @@
   #log > * { min-width: 0; max-width: 100%; }
 
   /* The first screen: a greeting, the day, and what could be asked. */
-  #glow { position: absolute; inset: -20% -10% auto; height: 70%; pointer-events: none; opacity: .55; filter: blur(70px);
-          background: radial-gradient(38% 46% at 28% 40%, color-mix(in srgb, var(--g1, var(--accent)) 46%, transparent), transparent 70%),
+  #glow { position: absolute; inset: -20% -10% auto; height: 70%; pointer-events: none; opacity: .55; filter: blur(48px); will-change: transform;
+          background: radial-gradient(38% 46% at 28% 40%, color-mix(in srgb, var(--g1, var(--accent)) 46%, transparent), transparent 72%),
                       radial-gradient(34% 42% at 70% 30%, color-mix(in srgb, var(--g2, #b07cff) 38%, transparent), transparent 70%),
                       radial-gradient(30% 40% at 55% 75%, color-mix(in srgb, var(--g3, var(--good)) 26%, transparent), transparent 70%);
           animation: drift 18s ease-in-out infinite alternate; transition: opacity .6s; }
   body.talk #glow { opacity: 0; }
+  /* Away from the top nothing moves behind the stories. */
+  body.moved #glow, body.talk #glow { animation-play-state: paused; }
   @keyframes drift { to { transform: translate3d(4%, 5%, 0) scale(1.08); } }
   #hello { position: relative; margin: clamp(18px, 9vh, 96px) 0 0; }
   #hello .day { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--soft); margin: 0 0 14px; }
@@ -113,7 +115,7 @@
   .story a.title { font: 400 19px/1.28 var(--serif); letter-spacing: -.012em; color: var(--text);
                    text-decoration: none; margin: 8px 0 0; overflow-wrap: anywhere; text-wrap: balance; }
   .story.lead a.title { font-size: clamp(23px, 5.4vw, 30px); line-height: 1.16; letter-spacing: -.02em; }
-  .story a.title:hover { color: var(--accent); }
+  .story a.title:hover { color: var(--text); }
   .story p { color: var(--soft); font-size: 14.5px; line-height: 1.55; margin: 8px 0 0; overflow-wrap: anywhere; }
   .story.lead p { font-size: 15.5px; max-width: 62ch; }
   .story .foot { display: flex; align-items: center; gap: 16px; margin-top: auto; padding-top: 12px;
@@ -121,7 +123,7 @@
   .story .foot span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .story .foot button { background: transparent; border: 0; padding: 0; color: var(--text); font-size: 12.5px;
                         display: flex; align-items: center; gap: 4px; flex: none; margin-left: auto; }
-  .story .foot button:hover { color: var(--accent); }
+  .story .foot button:hover { color: var(--text); }
   .story .foot svg { width: 13px; height: 13px; }
   .story.still { animation: none; }
   .story.ghost { gap: 10px; animation: none; }
@@ -200,7 +202,7 @@
                                                        justify-content: center; border-radius: 50%; }
   .story .foot button.vote:hover { background: var(--raised); color: var(--text); }
   .story .foot button.vote svg { width: 15px; height: 15px; }
-  .story .foot button.vote.on { color: var(--accent); }
+  .story .foot button.vote.on { color: var(--text); }
   .story .foot { gap: 6px; }
   .story .foot button.tell { margin-left: 8px; }
   .story.gone { transition: opacity .25s, transform .25s; opacity: 0; transform: translateX(-12px); }
@@ -290,7 +292,7 @@
                   border-bottom: 1px solid var(--line); padding: 15px 2px; text-align: left; min-width: 0;
                   transition: padding .2s, color .2s; }
   .ideas button:hover { padding-left: 10px; }
-  .ideas button:hover b { color: var(--accent); }
+  .ideas button:hover b { color: var(--text); }
   .ideas small { font: 12px var(--mono); color: var(--soft); flex: none; }
   .ideas b { font: 400 clamp(18px, 4.6vw, 21px)/1.3 var(--serif); letter-spacing: -.012em; flex: 1; min-width: 0;
              transition: color .2s; }
@@ -338,7 +340,7 @@
   .chip { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); border-radius: 999px;
           padding: 2px 9px; background: var(--panel); color: var(--soft); text-decoration: none; max-width: 100%;
           white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  a.chip:hover { color: var(--text); border-color: var(--accent); }
+  a.chip:hover { color: var(--text); border-color: color-mix(in srgb, var(--text) 34%, transparent); }
   .chip svg { width: 13px; height: 13px; }
   .chip.kept { color: var(--good); border-color: color-mix(in srgb, var(--good) 45%, var(--line)); white-space: normal; }
   .chip.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); white-space: normal; }
@@ -377,7 +379,7 @@
   #form { max-width: 780px; margin: 0 auto; display: flex; align-items: flex-end; gap: 6px; background: var(--panel);
           border: 1px solid var(--line); border-radius: 22px; padding: 6px 6px 6px 8px; box-shadow: var(--shadow);
           transition: border-color .15s; }
-  #form:focus-within { border-color: var(--accent); }
+  #form:focus-within { border-color: color-mix(in srgb, var(--text) 38%, transparent); }
   #form.drop { border-color: var(--accent); border-style: dashed; }
   #text { flex: 1; resize: none; border: 0; outline: 0; background: transparent; padding: 9px 4px; max-height: 38dvh;
           min-height: 42px; line-height: 1.5; }
@@ -388,8 +390,11 @@
            background: transparent; color: var(--soft); transition: background .15s, color .15s, transform .1s; }
   .round:hover { background: var(--raised); color: var(--text); }
   .round:active { transform: scale(.94); }
-  #send { background: var(--accent); color: var(--accent-text); }
-  #send:hover { background: var(--accent); color: var(--accent-text); filter: brightness(1.08); }
+  /* The main button of a place is ink on paper: the colour of the text, not a blue. */
+  #send { background: var(--text); color: var(--bg); box-shadow: 0 2px 10px color-mix(in srgb, var(--text) 16%, transparent);
+          transition: opacity .2s, transform .12s, box-shadow .2s; }
+  #send:hover { background: var(--text); color: var(--bg); box-shadow: 0 4px 16px color-mix(in srgb, var(--text) 24%, transparent); }
+  #send:disabled { box-shadow: none; }
   #send:disabled { opacity: .35; cursor: default; }
   .hint { max-width: 780px; margin: 6px auto 0; text-align: center; color: var(--soft); font-size: 12px; }
 
@@ -444,8 +449,8 @@
   select.field { width: auto; max-width: 130px; padding-right: 6px; }
   .add { display: flex; gap: 6px; margin-bottom: 8px; }
   .btn { border: 1px solid var(--line); background: var(--raised); border-radius: 10px; padding: 8px 14px; white-space: nowrap; }
-  .btn:hover { border-color: var(--accent); }
-  .btn.main { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  .btn:hover { border-color: color-mix(in srgb, var(--text) 34%, transparent); }
+  .btn.main { background: var(--text); border-color: var(--text); color: var(--bg); }
   details { border: 1px solid var(--line); border-radius: 14px; margin-top: 10px; background: var(--bg); }
   summary { list-style: none; display: flex; align-items: center; gap: 8px; padding: 11px 13px; cursor: pointer;
             font-weight: 600; text-transform: capitalize; }
@@ -522,6 +527,8 @@
   .stories, #more-stories { display: block; border-top: 0; }
   .story, #more-stories .story { padding: 18px 2px 10px; border-bottom: 1px solid var(--line); animation: none; }
   .story.in { animation: rise .55s cubic-bezier(.2, .8, .2, 1) both; }
+  /* A story that is off the screen is not laid out or painted. */
+  #stories .story, #more-stories .story { content-visibility: auto; contain-intrinsic-size: auto 190px; }
   /* A story answers the hand: it lifts a little under the pointer and gives way under a press. */
   .story, #more-stories .story { position: relative; padding-left: 14px; padding-right: 14px; margin: 0 -14px; border-radius: 18px;
            cursor: pointer; -webkit-tap-highlight-color: transparent;
@@ -563,17 +570,16 @@
   .story .foot button.tell:hover { color: var(--text); }
   /* A place to wait in: a pane of glass with light flowing over it. */
   .story.ghost, #more-stories .story.ghost { padding: 20px 16px; margin: 10px -14px; border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
-                 border-radius: 20px; cursor: default; overflow: hidden; gap: 12px; animation: rise .4s both;
-                 background: linear-gradient(110deg, color-mix(in srgb, var(--text) 3%, transparent) 30%,
-                             color-mix(in srgb, var(--g1, var(--accent)) 13%, transparent) 45%,
-                             color-mix(in srgb, var(--g3, var(--accent)) 10%, transparent) 55%,
-                             color-mix(in srgb, var(--text) 3%, transparent) 70%);
-                 background-size: 260% 100%; animation: rise .4s both, flow 2.4s ease-in-out infinite;
-                 backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+                 border-radius: 20px; cursor: default; overflow: hidden; gap: 12px; position: relative;
+                 background: color-mix(in srgb, var(--text) 3%, transparent); animation: rise .4s both; }
+  .story.ghost::before { content: ""; position: absolute; inset: 0 -60%; pointer-events: none; will-change: transform;
+                 background: linear-gradient(110deg, transparent 35%, color-mix(in srgb, var(--g1, var(--accent)) 13%, transparent) 47%,
+                             color-mix(in srgb, var(--g3, var(--accent)) 10%, transparent) 55%, transparent 67%);
+                 animation: flow 2.4s ease-in-out infinite; }
   .story.ghost i { background: color-mix(in srgb, var(--text) 9%, transparent); animation: none; }
-  @keyframes flow { from { background-position: 120% 0; } to { background-position: -60% 0; } }
+  @keyframes flow { from { transform: translate3d(-45%, 0, 0); } to { transform: translate3d(45%, 0, 0); } }
   #feed-new { position: fixed; top: calc(env(safe-area-inset-top) + 52px); left: 50%; transform: translateX(-50%); z-index: 2;
-              border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 99px; padding: 8px 18px;
+              border: 1px solid color-mix(in srgb, var(--text) 22%, var(--line)); border-radius: 99px; padding: 8px 18px;
               font-size: 13.5px; color: var(--text); background: color-mix(in srgb, var(--panel) 78%, transparent);
               backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: var(--shadow);
               animation: drop .35s cubic-bezier(.2, .8, .2, 1) both; }
@@ -653,6 +659,21 @@
   #home { display: none; margin-left: -6px; }
   body.talk #home { display: grid; }
 
+  /* Pulled down at the top of the first screen: a drop of glass comes out
+     from under the header, turns with the finger, and spins while the
+     board looks for news. */
+  #pull { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 4px); z-index: 3; width: 40px; height: 40px;
+          margin-left: -20px; border-radius: 50%; display: grid; place-items: center; pointer-events: none; opacity: 0;
+          color: var(--soft); background: color-mix(in srgb, var(--panel) 86%, transparent);
+          border: 1px solid color-mix(in srgb, var(--text) 12%, transparent); box-shadow: var(--shadow);
+          transform: translate3d(0, -20px, 0) scale(.6); will-change: transform, opacity; }
+  #pull svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round;
+              stroke-linejoin: round; }
+  #pull.ready { color: var(--text); border-color: color-mix(in srgb, var(--text) 30%, transparent); }
+  #pull.back, #log.back { transition: transform .38s cubic-bezier(.2, .8, .2, 1), opacity .3s; }
+  #pull.busy { opacity: 1; color: var(--text); transform: translate3d(0, 58px, 0) scale(1); }
+  #pull.busy svg { animation: turn .8s linear infinite; }
+
   /* Under a story: more that goes with it. */
   #reader-body .near { margin: 34px 0 6px; padding-top: 18px; border-top: 1px solid var(--line); }
   #reader-body .near h3 { font: 600 11px/1 var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--soft);
@@ -693,8 +714,8 @@
   #panel .btn { border-radius: 99px; border-color: var(--edge); background: var(--card); padding: 9px 18px; font-size: 14px;
                 transition: border-color .15s, filter .15s, transform .1s; }
   #panel .btn:active { transform: scale(.97); }
-  #panel .btn.main { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
-  #panel .btn.main:hover { filter: brightness(1.08); }
+  #panel .btn.main { background: var(--text); border-color: var(--text); color: var(--bg); font-weight: 500; }
+  #panel .btn.main:hover { opacity: .88; }
   #panel .add { background: var(--card); border: 1px solid var(--edge); border-radius: 18px; padding: 5px; gap: 4px; margin: 0 0 10px;
                 align-items: center; }
   #panel .add:focus-within { border-color: color-mix(in srgb, var(--accent) 60%, var(--edge)); }
@@ -843,6 +864,7 @@
   <button class="icon" id="know" type="button" title="Memory and files" aria-label="Memory and files"><svg><use href="#i-brain"/></svg></button>
 </header>
 
+<div id="pull" aria-hidden="true"><svg><use href="#i-again"/></svg></div>
 <main id="scroll">
   <div id="glow"></div>
   <div id="log">
@@ -1078,9 +1100,12 @@ function now() {
 
 // Stay at the bottom while an answer grows, unless the reader scrolled up.
 let follow = true;
+let wasMoved = false;
 scroll.addEventListener("scroll", () => {
-  follow = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 90;
-  document.body.classList.toggle("moved", scroll.scrollTop > 6);
+  // Only a conversation follows its end: the first screen is not measured while it scrolls.
+  if (hello.hidden) follow = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 90;
+  const moved = scroll.scrollTop > 6;
+  if (moved !== wasMoved) document.body.classList.toggle("moved", wasMoved = moved);
 }, {passive: true});
 function down(force) {
   // The first screen starts at its top and is never moved: only a
@@ -2559,6 +2584,62 @@ for (const part of [$("dim"), $("suggest")]) {
   part.addEventListener("touchend", end, {passive: true});
   part.addEventListener("touchcancel", end, {passive: true});
 }
+
+// A pull down at the top of the first screen looks for news again.
+let tug = null;
+const pullEl = $("pull"), TUG = 64;
+function tugFree() {
+  return !hello.hidden && scroll.scrollTop <= 0 && $("reader").hidden && $("lock").hidden && !$("briefing").hidden
+    && !pullEl.classList.contains("busy") && !["open", "asking", "guard"].some(c => document.body.classList.contains(c));
+}
+function tugDraw(d) {
+  // The page gives way a little and the drop comes down, slower the further it goes.
+  const far = Math.min(96, d * .5);
+  pullEl.style.opacity = Math.min(1, far / 40);
+  pullEl.style.transform = "translate3d(0," + (far - 20) + "px,0) scale(" + Math.min(1, .6 + far / 160) + ") rotate(" + d * 2.2 + "deg)";
+  $("log").style.transform = "translate3d(0," + Math.min(70, d * .32) + "px,0)";
+  pullEl.classList.toggle("ready", far >= TUG);
+}
+function tugEnd(go) {
+  for (const e of [pullEl, $("log")]) { e.classList.add("back"); e.style.transform = ""; }
+  pullEl.style.opacity = "";
+  pullEl.classList.remove("ready");
+  setTimeout(() => { for (const e of [pullEl, $("log")]) e.classList.remove("back"); }, 400);
+  if (!go) return;
+  pullEl.classList.add("busy");
+  if (navigator.vibrate) navigator.vibrate(8);
+  const since = Date.now();
+  remakeFeed();
+  // It spins until the first new story stands on the page, a moment at the least.
+  const look = setInterval(() => {
+    const waits = $("stories").querySelector(".ghost.top") && !$("stories").querySelector(".story.in:not(.ghost)");
+    if (Date.now() - since > 900 && (!waits || !$("feed-make").classList.contains("busy") || Date.now() - since > 6000)) {
+      clearInterval(look);
+      pullEl.classList.remove("busy");
+    }
+  }, 250);
+}
+scroll.addEventListener("touchstart", e => {
+  tug = e.touches.length === 1 && tugFree() ? {x: e.touches[0].clientX, y: e.touches[0].clientY, live: false} : null;
+}, {passive: true});
+scroll.addEventListener("touchmove", e => {
+  if (!tug) return;
+  const dx = e.touches[0].clientX - tug.x, dy = e.touches[0].clientY - tug.y;
+  if (!tug.live) {
+    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+    if (dy <= 0 || Math.abs(dx) > dy || scroll.scrollTop > 0) { tug = null; return; }
+    tug.live = true;
+    for (const el_ of [pullEl, $("log")]) el_.classList.remove("back");
+  }
+  tug.d = Math.max(0, dy - 8);
+  if (!tug.frame) tug.frame = requestAnimationFrame(() => { if (tug) { tug.frame = 0; tugDraw(tug.d); } });
+}, {passive: true});
+for (const what of ["touchend", "touchcancel"]) scroll.addEventListener(what, () => {
+  if (!tug || !tug.live) { tug = null; return; }
+  const go = what === "touchend" && Math.min(96, tug.d * .5) >= TUG;
+  tug = null;
+  tugEnd(go);
+}, {passive: true});
 
 // A double press on a word of a story turns it into Turkish, the next one
 // into Dutch, and the third brings the word back. The board keeps every

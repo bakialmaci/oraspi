@@ -573,6 +573,9 @@ The files are never sent. The sorting also fills the memory, on the board:
   go with it: ones that share its rare words, of its topic first, and
   weighed by what you like. They come from the stories the board already
   has, so nothing is searched and nothing leaves the board.
+- **Pull to refresh.** On a phone, a pull down at the top of the first
+  screen looks for news again: the new stories come in at the top and
+  what you were reading stays under them.
 - **No story again and again.** A story that you opened, or that stood on
   the first screen on three visits, has had its turn: another story takes
   its place. What you open and read also counts for what comes next.
