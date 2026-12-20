@@ -570,9 +570,12 @@ in the header opens the kept answers: search them, unfold one to read it,
 copy it, ask the question again or remove it.
 
 The header has four buttons: a new conversation, the last conversations,
-the kept answers, and the panel with the tabs **Memory**, **Files**,
-**Stories** and **Answers**. The colours
-of the glow behind the first screen change at every visit.
+the kept answers, and the panel. The panel is a menu in groups: about you
+(**Memory**, **Files**), reading (**Interests**, **Stories**, **Answers**),
+accounts (**Following**, **Mail**) and privacy (**Lock**). On a phone it
+comes in from the right and follows the finger: swipe left on the page to
+pull it in, swipe right to go back or push it out. The colours of the glow
+behind the first screen change at every visit.
 
 The first screen is made for you:
 
@@ -586,9 +589,15 @@ The first screen is made for you:
   were shown before stay out, so every refresh brings other areas and other
   news. All branches are searched at the same time: the headlines show as
   soon as a search comes back, and the written stories take their place.
-  A press on the empty message box opens a short list of requests thought
-  up for you and your day; typing puts it away. It needs
+  After a refresh the new stories come in at the top; when you are further
+  down the page they wait behind a small sign until you press it. It needs
   `oraspi-llm share on`.
+- **What to ask.** A press on the empty message box opens a short list of
+  requests over it, and the page behind steps back. While you type, the
+  list narrows down to the requests that fit your words.
+  The list follows what you did last: the stories you read or kept, the
+  branches you read most, one corner that is new to you, then the requests
+  the remote model thought up with the layout.
 - **Read it here.** A press on a story opens it in a sheet over the page:
   the board fetches the article and shows its picture, title, paper, date,
   reading time and text, without the menus and banners of the site. The
@@ -618,7 +627,7 @@ The first screen is made for you:
   you scroll past and tries a new area. The **Interests** tab shows all of
   it, with a plus and minus for each branch and a way to start again. The
   numbers and the log of what you did stay on the board.
-- **Accounts you follow.** In the **Interests** tab you can follow accounts;
+- **Accounts you follow.** Under **Following** in the panel you can follow accounts;
   their posts come into the stream. Bluesky handles, Mastodon accounts
   (`user@server`) and any RSS or Atom feed are free to read. X has no free
   way to read posts: with a Bearer Token of your own it costs about half a
@@ -778,14 +787,14 @@ the board as a trusted certificate. A certificate without a warning needs a
 public domain name that you own.
 
 Without a lock, whoever reaches the page uses the memory and the files, and
-can read and change them. Set the lock (the **Mail** tab of the panel) to
+can read and change them. Set the lock (**Lock** in the panel) to
 close that: see [The lock and your mail](#the-lock-and-your-mail). Do not
 forward the ports to the internet. If a device does not find `oraspi.local`, use the
 address in brackets.
 
 ### The lock and your mail
 
-**The lock.** In the **Mail** tab you set a passphrase. From then on a
+**The lock.** Under **Lock** in the panel you set a passphrase. From then on a
 device on the network gets nothing but the empty page until it gives the
 passphrase: no memory, no files, no stories, no mail. It stays open on that
 device for 30 days or until the board restarts. Three wrong tries make the

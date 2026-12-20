@@ -47,6 +47,7 @@ model on the board when that one found nothing or did not answer.
   GET  /story?url=  the article behind a story, to read on the page
   GET  /taste       what the owner cares about, by area and branch
   POST /taste       {"reset": true} forget what was learned from reading
+  GET  /ideas       what the owner could ask now, from what they read lately
   GET  /follow      the accounts whose posts come into the stream
   POST /follow      {"add": {"kind", "who"}}, {"remove": WHO} or {"x_key": KEY}
   GET  /mail        the connected mail accounts with their newest messages; ?fresh=1 reads again
@@ -1230,6 +1231,47 @@ def taste_tree():
 
 taste = Taste()
 events_lock = threading.Lock()
+# What the owner read, kept or asked about last, the newest at the end.
+lately = collections.deque(maxlen=40)
+try:
+    with open(EVENTS) as _f:
+        for _line in _f.readlines()[-400:]:
+            _ev = json.loads(_line)
+            if _ev.get("title") and (_ev.get("t") in ("star", "ask", "more") or (_ev.get("t") == "read" and _ev.get("secs", 0) >= 15)):
+                lately.append(_ev)
+except (OSError, ValueError):
+    pass
+
+
+def ideas_now():
+    """What the owner could ask right now, from what they did lately: the
+    stories they read, the branches they read most, a corner that is new to
+    them, and the ideas that came with the layout of the briefing."""
+    out, seen = [], set()
+
+    def add(ask, why):
+        if ask.lower() not in seen and len(out) < 6:
+            seen.add(ask.lower())
+            out.append({"ask": ask[:200], "why": why})
+
+    now = time.time()
+    for ev in reversed(lately):
+        if now - ev.get("at", 0) < 3 * 86400 and len(out) < 2:
+            add("Tell me more about this: " + ev["title"], "you kept this" if ev["t"] == "star" else "you read this")
+    tree = taste_tree()
+    branches = [(b["like"], b["seen"], a["name"], b["name"]) for a in taste.table(tree) for b in a["branches"]]
+    for like, _, area, name in sorted(branches, reverse=True)[:2]:
+        if like > 0.12:
+            add("What is new in %s?" % name, "you read this a lot")
+    fresh = [b for b in branches if b[1] < 6 and b[0] > -0.1 and b[2] != "Following"]
+    if fresh:
+        _, _, area, name = random.choice(fresh)
+        add("Show me something interesting about %s." % name, "new for you")
+    for idea in feed().get("ideas", []):
+        add(idea.get("ask", ""), idea.get("why") or "for you")
+    return out
+
+
 # One story counts once for each kind of act, also when the page is loaded again.
 ONCE = ("shown", "linger", "open", "bounce", "site", "ask")
 noted = {}
@@ -1255,6 +1297,8 @@ def log_events(events):
             while len(noted) > 6000:
                 del noted[next(iter(noted))]
         taste.note(kind, short("area", 24), short("topic", 40), short("host", 40), secs)
+        if short("title", 120) and (kind in ("star", "ask", "more") or (kind == "read" and secs >= 15)):
+            lately.append({"at": int(time.time()), "t": kind, "title": short("title", 120), "secs": secs})
         lines.append(json.dumps({"at": int(time.time()), "t": kind, "area": short("area", 24), "topic": short("topic", 40),
                                  "host": short("host", 40), "title": short("title", 120), "url": short("url", 600),
                                  "secs": secs}))
@@ -2522,6 +2566,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {"docs": docs.listing()})
             elif self.path == "/taste":
                 self.reply(200, {"areas": taste.table(taste_tree())})
+            elif self.path == "/ideas":
+                self.reply(200, {"ideas": ideas_now()})
             elif self.path == "/follow":
                 self.reply(200, follow_list())
             elif self.path in ("/mail", "/mail?fresh=1"):
