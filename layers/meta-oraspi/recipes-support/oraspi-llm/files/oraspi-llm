@@ -433,7 +433,7 @@ last = s.get("last") or {}
 print("Memory tidied:", time.strftime("%Y-%m-%d %H:%M", time.localtime(s["at"])) if s.get("at") else "not yet",
       "(running now)" if s.get("running") else "")
 if last:
-    print("Last round: %d facts, %d rewritten, %d joined, %d moved, %d removed" % (
+    print("Last round that changed something: %d facts, %d rewritten, %d joined, %d moved, %d removed" % (
         last.get("facts", 0), last.get("rewrite", 0), last.get("merge", 0), last.get("group", 0), last.get("drop", 0)))
 if s.get("note"):
     print("Note:", s["note"])

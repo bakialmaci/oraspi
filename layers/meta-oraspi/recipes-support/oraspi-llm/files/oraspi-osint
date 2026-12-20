@@ -64,6 +64,32 @@ def fetch(url, most=400000, key="", wait=WAIT):
         return res.read(most)
 
 
+def word(text):
+    """A word or a short phrase in Turkish and in Dutch, from MyMemory, a
+    free translation memory that is made for programs. It finds the
+    language of the word itself. Only the word goes there. Both languages
+    are asked at the same time: {"tr": "..", "nl": ".."}, a language left
+    out when no answer came."""
+    out = {}
+
+    def ask(to):
+        try:
+            got = json.loads(fetch("https://api.mymemory.translated.net/get?q=%s&langpair=autodetect|%s"
+                                   % (urllib.parse.quote(text[:60]), to), 20000, wait=5))
+            new = plain(got["responseData"]["translatedText"])
+            if got.get("responseStatus") == 200 and 0 < len(new) <= 80:
+                out[to] = new
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    work = [threading.Thread(target=ask, args=(to,), daemon=True) for to in ("tr", "nl")]
+    for t in work:
+        t.start()
+    for t in work:
+        t.join(6)
+    return dict(out)
+
+
 def plain(text):
     """Text without tags, entities and runs of spaces."""
     return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", text or "")).split())
@@ -536,6 +562,8 @@ class Handler(BaseHTTPRequestHandler):
             code, body = 200, search(query)
         elif url.path == "/news" and query:
             code, body = 200, newest(query, "many" in urllib.parse.parse_qs(url.query))
+        elif url.path == "/word" and query:
+            code, body = 200, word(query)
         elif url.path == "/posts":
             asked = urllib.parse.parse_qs(url.query)
             try:

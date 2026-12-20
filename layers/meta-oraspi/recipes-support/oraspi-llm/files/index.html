@@ -649,6 +649,33 @@
   #facts .fact .n { flex: none; width: 22px; padding-top: 9px; text-align: right; font: 11.5px var(--mono); font-style: normal;
                     color: var(--soft); font-variant-numeric: tabular-nums; }
 
+  /* The way back to the first screen shows only in a conversation. */
+  #home { display: none; margin-left: -6px; }
+  body.talk #home { display: grid; }
+
+  /* Under a story: more that goes with it. */
+  #reader-body .near { margin: 34px 0 6px; padding-top: 18px; border-top: 1px solid var(--line); }
+  #reader-body .near h3 { font: 600 11px/1 var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--soft);
+                          margin: 0 0 8px; }
+  #reader-body .near button { display: block; width: calc(100% + 20px); margin: 0 -10px; padding: 9px 10px; border: 0;
+                              border-radius: 12px; background: transparent; color: var(--text); text-align: left;
+                              cursor: pointer; transition: background .18s, transform .18s; }
+  #reader-body .near button:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+  #reader-body .near button:active { transform: scale(.985); }
+  #reader-body .near b { display: block; font: 500 15px/1.35 var(--sans); }
+  #reader-body .near small { display: block; margin-top: 3px; font: 12px/1.3 var(--sans); color: var(--soft); }
+
+  /* A word of a story that was turned into another language. */
+  #reader-body, .turn.ai .said { touch-action: manipulation; }
+  .w { cursor: pointer; border-radius: 4px; padding: 0 2px; margin: 0 -2px; transition: opacity .2s;
+                    animation: turn .32s cubic-bezier(.2, .8, .2, 1); }
+  .w.tr { background: color-mix(in srgb, var(--g1, var(--accent)) 20%, transparent);
+                       box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--g1, var(--accent)) 70%, transparent); }
+  .w.nl { background: color-mix(in srgb, var(--g3, var(--good)) 20%, transparent);
+                       box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--g3, var(--good)) 70%, transparent); }
+  .w.pend { opacity: .45; }
+  @keyframes turn { from { opacity: 0; transform: translateY(4px); } }
+
   /* Everything in the panel is of one make: soft cards on the glass. */
   #panel .lead { font-size: 14px; line-height: 1.55; margin: 0 0 18px; max-width: 60ch; }
   #panel details, #panel .file, #taste .area { background: var(--card); border: 1px solid var(--edge); border-radius: 20px;
@@ -808,6 +835,7 @@
 </svg>
 
 <header>
+  <button class="icon" id="home" type="button" title="Back to the first screen" aria-label="Back to the first screen"><svg><use href="#i-back"/></svg></button>
   <div class="brand" id="alive" title="The board answers"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="leaf" d="M12 6.2C11.6 4 9.9 2.6 7.6 2.6c.2 2.2 1.9 3.6 4.4 3.6zm0 0c.4-2.2 2.1-3.6 4.4-3.6-.2 2.2-1.9 3.6-4.4 3.6z"/><path class="link" d="M6.6 10.2h10.8M6.6 10.2l2.7 5M17.4 10.2l-2.7 5M12 10.2l-2.7 5M12 10.2l2.7 5M9.3 15.2h5.4M9.3 15.2l2.7 5M14.7 15.2l-2.7 5"/><circle class="node" cx="6.6" cy="10.2" r="2.1"/><circle class="node" cx="12" cy="10.2" r="2.1"/><circle class="node" cx="17.4" cy="10.2" r="2.1"/><circle class="node" cx="9.3" cy="15.2" r="2.1"/><circle class="node" cx="14.7" cy="15.2" r="2.1"/><circle class="node" cx="12" cy="20.2" r="2.1"/></svg><b>oraspi</b></div>
   <button class="icon" id="fresh" type="button" title="New conversation" aria-label="New conversation"><svg><use href="#i-new"/></svg></button>
   <button class="icon" id="past" type="button" title="Your last conversations" aria-label="Your last conversations"><svg><use href="#i-chats"/></svg></button>
@@ -967,12 +995,12 @@
   <div class="page" id="p-facts" hidden>
     <p class="lead">Every fact I hold about you, in order, by group. I keep only what you said about yourself or wrote here. Change a line and press Enter, move it to another group, or remove it.</p>
     <div id="facts-sum"></div>
-    <details id="tidy">
-      <summary><svg><use href="#i-go"/></svg>Kept tidy<span id="tidy-when"></span></summary>
+    <details id="tidy" hidden>
+      <summary><svg><use href="#i-go"/></svg>Just tidied<span id="tidy-when"></span></summary>
       <p id="tidy-note"></p>
       <div id="tidy-log"></div>
       <div class="acts">
-        <button class="btn" id="tidy-run" type="button">Tidy now</button>
+        <button class="btn main" id="tidy-seen" type="button">Got it</button>
         <button class="btn" id="tidy-undo" type="button" hidden>Undo the last round</button>
       </div>
     </details>
@@ -1610,6 +1638,23 @@ async function readStory(story) {
   if (words < 60 && !post) text.appendChild(el("p", "note", page.error
     ? "This page could not be read here (" + page.error + "). Open the site to read it."
     : "The site gives little text to read here. Open the site for the whole story."));
+  if (!post) nearby(story, box, mine);
+}
+
+// Under a story: more that goes with it, from what the board has on its shelf.
+async function nearby(story, box, mine) {
+  let got;
+  try { got = await (await api("near?url=" + encodeURIComponent(story.url))).json(); } catch (e) { return; }
+  if (mine !== reading || !(got.stories || []).length) return;
+  const more = box.appendChild(el("div", "near"));
+  more.appendChild(el("h3", "", "More like this"));
+  for (const s of got.stories) {
+    const row = more.appendChild(el("button"));
+    row.type = "button";
+    row.appendChild(el("b", "", s.title));
+    row.appendChild(el("small", "", [s.host, s.topic, when(s.date)].filter(Boolean).join(" \u00b7 ")));
+    row.addEventListener("click", () => readStory(s));
+  }
 }
 
 function drawKept() {
@@ -1627,8 +1672,8 @@ async function showKept() {
   drawKept();
 }
 
-// The first screen as it was shown last, kept in this browser, so the page
-// is whole at once the next time it opens. The board then says what is new.
+// The first screen as it was shown last, kept in this browser for ten
+// minutes, so a page that is loaded again is whole at once.
 const START = "oraspi.start";
 function paintStart(got, quiet) {
   const greet = $("greet"), h = new Date().getHours();
@@ -1648,7 +1693,8 @@ async function welcome() {
   if (!inFeed.size) {
     let old = null;
     try { old = JSON.parse(localStorage.getItem(START)); } catch (e) { /* nothing kept */ }
-    if (old && Date.now() - old.at < 6 * 3600000) { kept = old.saved || []; paintStart(old, true); }
+    // Only for a moment: a later visit gets a first page of its own from the board.
+    if (old && Date.now() - old.at < 600000) { kept = old.saved || []; paintStart(old, true); }
     else $("greet").textContent = "";
   }
   let got;
@@ -1998,6 +2044,11 @@ function redraw() {
 // owner's own words, so the assistant learns nothing about the owner from it.
 async function ask(msg, made) {
   suggest(false);
+  if (!hello.hidden) {
+    // Leaving the first screen: remember the place, and give "back" a step to take.
+    homeAt = scroll.scrollTop;
+    if (!(history.state && history.state.talk)) history.pushState({talk: true}, "");
+  }
   hello.hidden = true;
   document.body.classList.add("talk");
   turns.push(made ? {role: "user", content: msg, time: now(), made: true} : {role: "user", content: msg, time: now()});
@@ -2067,7 +2118,18 @@ function keepAll() {
 }
 
 // A new conversation. The one before stays in the list, the oldest goes.
-function fresh() {
+// From a conversation back to the first screen, to the place where the
+// owner was reading. The conversation stays under Chats. The back button
+// of the browser, or of the phone, does the same.
+let homeAt = 0;
+function goHome() {
+  if (!hello.hidden) return;
+  if (history.state && history.state.talk) { history.back(); return; }
+  fresh(true);
+}
+addEventListener("popstate", () => { if (hello.hidden) fresh(true); });
+
+function fresh(back) {
   // An answer that is still being written goes on, into its own conversation.
   stop = null;
   busy(false);
@@ -2079,7 +2141,7 @@ function fresh() {
     keepAll();
   }
   redraw();
-  newPage();
+  if (back === true) scroll.scrollTop = homeAt; else newPage();
 }
 
 // A new conversation starts on a new first page: at the top, with stories
@@ -2278,43 +2340,52 @@ async function showProfile(make) {
 // What oraspi-compact did to the memory: doubles removed, sentences made
 // clear, facts moved to their group.
 const TIDY = {rewrite: "made clear", merge: "joined", merged: "joined into another", group: "moved", drop: "removed", undo: "undone"};
+// It shows only while there are changes that the owner has not seen: a
+// memory that needed nothing shows nothing.
+let tidied = "";
 async function showTidy() {
   let got;
-  try { got = await (await api("compact")).json(); } catch (e) { return; }
-  const last = got.last || {}, sum = (last.rewrite || 0) + (last.merge || 0) + (last.group || 0) + (last.drop || 0);
-  $("tidy-when").textContent = got.error ? "" : got.running ? "working..." : got.at ? ago(got.at * 1000) : "soon";
-  $("tidy-note").textContent = got.error ? got.error
-    : (got.at ? "The last round changed " + (sum === 1 ? "1 fact" : sum + " facts") + ": " + (last.rewrite || 0) + " made clear, "
-        + (last.merge || 0) + " joined, " + (last.group || 0) + " moved, " + (last.drop || 0) + " removed. "
-      : "The memory is gone over every six hours: doubles go, unclear sentences are made clear, facts move to their group. ")
-      + (got.note ? got.note[0].toUpperCase() + got.note.slice(1) + "." : "");
-  $("tidy-run").disabled = !!got.running;
+  try { got = await (await api("compact")).json(); } catch (e) { return false; }
+  const log = (got.log || []).slice(0, 40);
+  $("tidy").hidden = !log.length;
+  const mark = JSON.stringify(log.map(c => [c.at, c.id, c.do]));
+  const fresh = mark !== tidied;
+  tidied = mark;
+  if (!log.length || !fresh) return fresh;
+  $("tidy-when").textContent = log.length === 1 ? "1 change" : log.length + " changes";
+  $("tidy-note").textContent = "I go over the facts every minute: doubles go, unclear sentences are made clear, facts move to their group. "
+    + "This is what I changed since you last looked." + (got.note ? " " + got.note[0].toUpperCase() + got.note.slice(1) + "." : "");
   $("tidy-undo").hidden = !got.undo;
   const box = $("tidy-log");
   box.textContent = "";
-  for (const c of (got.log || []).slice(0, 30)) {
+  for (const c of log) {
     const row = box.appendChild(el("div", "change"));
-    row.appendChild(el("b", "", TIDY[c.do] || c.do));
+    row.appendChild(el("b", "", (TIDY[c.do] || c.do) + (c.at ? " \u00b7 " + ago(c.at * 1000) : "")));
     row.appendChild(el("span", "was", c.was || ""));
     const now = c.text || (c.do === "group" ? c.from + " to " + c.group : c.why || "");
     if (now) row.appendChild(el("span", "now", now));
   }
-  if (got.running) setTimeout(() => { if (!$("p-facts").hidden) showTidy(); }, 3000);
+  return true;
 }
-$("tidy-run").addEventListener("click", async () => {
-  $("tidy-run").disabled = true;
-  $("tidy-when").textContent = "working...";
-  try { await api("compact", {run: true}); } catch (e) { /* the state says what happened */ }
-  setTimeout(async () => { await showTidy(); showMemory(); }, 2500);
+$("tidy-seen").addEventListener("click", async () => {
+  $("tidy").hidden = true;
+  try { await api("compact", {seen: true}); } catch (e) { /* it shows again with the next look */ }
 });
 $("tidy-undo").addEventListener("click", async () => {
   try { await api("compact", {undo: true}); } catch (e) { /* the state says what happened */ }
   showMemory();
 });
+// While the facts are open they follow the service: when it changed
+// something, the list is read again.
+setInterval(async () => {
+  if (document.hidden || $("p-facts").hidden || !document.body.classList.contains("open")) return;
+  if (document.activeElement && document.activeElement.closest("#facts, .add")) return;
+  if (await showTidy()) showMemory(true);
+}, 20000);
 
-async function showMemory() {
+async function showMemory(quiet) {
   showProfile(false);
-  showTidy();
+  if (quiet !== true) showTidy();
   try { got = await (await api("memory")).json(); }
   catch (e) { list.textContent = ""; list.appendChild(el("div", "empty", e.message)); return; }
   if (!got.groups.includes(target)) got.groups.push(target);
@@ -2457,6 +2528,7 @@ document.addEventListener("touchend", e => {
   if (!quick || Math.abs(dx) < 64 || Math.abs(dy) > Math.abs(dx) * .6 || !$("reader").hidden || !$("lock").hidden) return;
   const open = document.body.classList.contains("open"), panel = $("panel");
   if (dx < 0 && !open) drawer(true);
+  else if (dx > 0 && !open && hello.hidden) goHome();
   else if (dx > 0 && open) {
     if (panel.classList.contains("home") || innerWidth > 720) drawer(false); else panel.classList.add("home");
   }
@@ -2487,6 +2559,80 @@ for (const part of [$("dim"), $("suggest")]) {
   part.addEventListener("touchend", end, {passive: true});
   part.addEventListener("touchcancel", end, {passive: true});
 }
+
+// A double press on a word of a story turns it into Turkish, the next one
+// into Dutch, and the third brings the word back. The board keeps every
+// word it was asked, so a word costs a request only the first time.
+const said = new Map();
+function wordAt(x, y) {
+  let node, at;
+  if (document.caretPositionFromPoint) { const p = document.caretPositionFromPoint(x, y); if (p) { node = p.offsetNode; at = p.offset; } }
+  else if (document.caretRangeFromPoint) { const r = document.caretRangeFromPoint(x, y); if (r) { node = r.startContainer; at = r.startOffset; } }
+  if (!node || node.nodeType !== 3) return null;
+  const text = node.data, letter = /[\p{L}'\u2019-]/u, edge = /['\u2019-]/;
+  let a = at, b = at;
+  while (a > 0 && letter.test(text[a - 1])) a--;
+  while (b < text.length && letter.test(text[b])) b++;
+  while (a < b && edge.test(text[a])) a++;
+  while (b > a && edge.test(text[b - 1])) b--;
+  if (b - a < 2 || b - a > 40) return null;
+  const range = document.createRange();
+  range.setStart(node, a);
+  range.setEnd(node, b);
+  return range;
+}
+async function turnWord(x, y, target) {
+  let span = target.closest(".w");
+  if (!span) {
+    if (!target.closest("#reader-body .in, .turn.ai .said") || target.closest("a, button, pre, code, .ghost, .wait")) return;
+    const range = wordAt(x, y);
+    if (!range) return;
+    span = el("span", "w");
+    span.dataset.o = range.toString();
+    span.dataset.s = "o";
+    range.surroundContents(span);
+  }
+  getSelection().removeAllRanges();
+  const o = span.dataset.o, key = o.toLowerCase();
+  if (!said.has(key)) said.set(key, api("word?q=" + encodeURIComponent(o)).then(r => r.ok ? r.json() : {}).catch(() => ({})));
+  span.classList.add("pend");
+  const got = await said.get(key);
+  span.classList.remove("pend");
+  if (!span.isConnected) return;
+  // A language that gives the same word back is left out of the round.
+  const round = ["o", "tr", "nl"].filter(k => k === "o" || (got[k] && got[k].toLowerCase() !== key));
+  if (round.length === 1) { said.delete(key); span.replaceWith(o); return; }
+  const next = round[(round.indexOf(span.dataset.s) + 1) % round.length];
+  let text = next === "o" ? o : got[next];
+  // The new word keeps the capital, or the small letter, of the old one.
+  if (next !== "o") text = (o[0] !== o[0].toLowerCase() ? text[0].toUpperCase() : text[0].toLowerCase()) + text.slice(1);
+  span.dataset.s = next;
+  span.textContent = text;
+  span.title = next === "o" ? "" : o;
+  span.className = "w " + next;
+  span.style.animation = "none";
+  void span.offsetWidth;
+  span.style.animation = "";
+}
+// It works in a story and in the answers of the assistant.
+let tapped = null, turned = 0;
+for (const place of [$("reader-body"), log]) place.addEventListener("dblclick", e => {
+  if (Date.now() - turned < 600 || !e.target.closest(".w, #reader-body .in, .turn.ai .said")) return;
+  e.preventDefault();
+  turnWord(e.clientX, e.clientY, e.target);
+});
+// A phone does not always tell of a double press: two short taps on one spot count as one.
+for (const place of [$("reader-body"), log]) place.addEventListener("touchend", e => {
+  if (!e.target.closest(".w, #reader-body .in, .turn.ai .said")) { tapped = null; return; }
+  const t = e.changedTouches[0], now = Date.now();
+  if (e.touches.length || (pull && pull.live)) { tapped = null; return; }
+  if (tapped && now - tapped.at < 330 && Math.abs(t.clientX - tapped.x) < 26 && Math.abs(t.clientY - tapped.y) < 26) {
+    tapped = null;
+    turned = now;
+    if (e.cancelable) e.preventDefault();
+    turnWord(t.clientX, t.clientY, e.target);
+  } else tapped = {x: t.clientX, y: t.clientY, at: now};
+});
 
 // A story that is at its top is pulled down with the finger to close it,
 // so one hand is enough. Let go early and it springs back.
@@ -2558,7 +2704,8 @@ $("stars").addEventListener("click", () => drawer(true, "p-starred"));
 $("starred-find").addEventListener("input", drawStarred);
 loadStarred();
 $("saved-open").addEventListener("click", () => drawer(true, "p-saved"));
-$("fresh").addEventListener("click", fresh);
+$("fresh").addEventListener("click", () => fresh());
+$("home").addEventListener("click", goHome);
 $("past").addEventListener("click", e => { e.stopPropagation(); listChats(); });
 // A press beside the open list only closes it: it does not also reach what is under it.
 document.addEventListener("click", e => {

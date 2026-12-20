@@ -48,7 +48,9 @@ model on the board when that one found nothing or did not answer.
   GET  /taste       what the owner cares about, by area and branch
   POST /taste       {"reset": true} forget what was learned from reading
   GET  /start       what the first screen shows, in one answer: facts, files, news, kept stories
-  GET  /compact     what oraspi-compact did to the memory; POST {"run": true} or {"undo": true}
+  GET  /near?url=U  stories of the shelf that go with this story
+  GET  /word?q=W    a word of a story in Turkish and in Dutch, kept on the board once asked
+  GET  /compact     what oraspi-compact did to the memory; POST {"run": true}, {"seen": true} or {"undo": true}
   GET  /tidy/facts, POST /tidy/apply, /tidy/restore, /tidy/ask
                     for oraspi-compact, from the board itself only
   GET  /ideas       what the owner could ask now, from what they read lately
@@ -132,6 +134,7 @@ NEWS_DAYS = 3
 MAX_NEWS = 3000
 MAX_SAVED = 300
 STARRED = DIR + "/starred.json"
+WORDS = DIR + "/words.json"
 TASTE = DIR + "/taste.json"
 FOLLOW = DIR + "/follow.json"
 X_KEY = DIR + "/x"
@@ -1162,6 +1165,60 @@ def feed():
 saved_lock = threading.Lock()
 
 
+WORD = re.compile(r"[^\W\d_](?:[^\W\d_]|['\u2019-](?=[^\W\d_])){0,39}")
+WORD_TASK = ('Translate the word to Turkish and to Dutch. Reply with JSON only: {"tr": "..", "nl": ".."}. '
+             "One or two words each, the most common meaning.")
+words_lock = threading.Lock()
+
+
+def word_for(text):
+    """A word in Turkish and in Dutch, for reading a story in a language
+    that the owner learns: {"tr", "nl"}, or None. A word that was asked
+    before is answered from the board, so most presses cost nothing; the
+    list also shows which words the owner looks up. A new word is asked of
+    oraspi-osint, and when that gives nothing, of a quick model: only the
+    word goes out."""
+    key = text.lower()
+    with words_lock:
+        try:
+            with open(WORDS) as f:
+                known = json.load(f)
+        except (OSError, ValueError):
+            known = {}
+        got = known.get(key)
+    if not got:
+        try:
+            with urllib.request.urlopen(OSINT.replace("/search?q=", "/word?q=") + urllib.parse.quote(text), timeout=8) as res:
+                got = json.load(res)
+        except (OSError, ValueError):
+            got = {}
+        if not (got.get("tr") and got.get("nl")):
+            conf = remote_settings()
+            more = ask_json(conf, WORD_TASK, text, 60, quick=True) if conf else None
+            for to in ("tr", "nl"):
+                if not got.get(to) and more and isinstance(more.get(to), str) and 0 < len(more[to]) <= 80:
+                    got[to] = " ".join(more[to].split())
+        if not (got.get("tr") or got.get("nl")):
+            return None
+        got = {"tr": got.get("tr", ""), "nl": got.get("nl", ""), "n": 0}
+    with words_lock:
+        try:
+            with open(WORDS) as f:
+                known = json.load(f)
+        except (OSError, ValueError):
+            known = {}
+        got = dict(got, n=got.get("n", 0) + 1, at=int(time.time()))
+        known[key] = got
+        # The 4000 words that were looked up last stay.
+        for old in sorted(known, key=lambda k: known[k].get("at", 0))[:-4000]:
+            del known[old]
+        tmp = WORDS + ".new"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump(known, f)
+        os.replace(tmp, WORDS)
+    return {"tr": got["tr"], "nl": got["nl"]}
+
+
 def saved():
     """The stories the owner kept, the newest first."""
     try:
@@ -1429,6 +1486,8 @@ def log_events(events):
             while len(noted) > 6000:
                 del noted[next(iter(noted))]
         taste.note(kind, short("area", 24), short("topic", 40), short("host", 40), secs)
+        if kind in ("open", "read", "site", "ask") and short("url", 600):
+            opened_story(short("url", 600))
         if short("title", 120) and (kind in ("star", "ask", "more") or (kind == "read" and secs >= 15)):
             lately.append({"at": int(time.time()), "t": kind, "title": short("title", 120), "secs": secs})
         lines.append(json.dumps({"at": int(time.time()), "t": kind, "area": short("area", 24), "topic": short("topic", 40),
@@ -1627,6 +1686,112 @@ def stock_up():
         pass
     finally:
         stocking.release()
+
+
+# How often each story stood on the first screen, and whether it was opened:
+# {url: [times, opened, last time]}. A story that was read, or that stood
+# there three times, has had its turn.
+VIEWS = DIR + "/views.json"
+SHOWN_MOST = 3
+views_lock = threading.Lock()
+try:
+    with open(VIEWS) as _f:
+        views = json.load(_f)
+except (OSError, ValueError):
+    views = {}
+
+
+def views_keep():
+    for old in sorted(views, key=lambda u: views[u][2])[:-3000]:
+        del views[old]
+    tmp = VIEWS + ".new"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(views, f)
+    os.replace(tmp, VIEWS)
+
+
+def opened_story(url):
+    """The owner opened or read this story."""
+    with views_lock:
+        got = views.setdefault(url, [0, 0, 0])
+        if not got[1]:
+            got[1], got[2] = 1, int(time.time())
+            views_keep()
+
+
+def first_page(news):
+    """The first screen for this visit: the stories of the briefing without
+    the ones that had their turn, and in their place stories from the shelf
+    that were not shown yet. Counts the visit for each story that it gives:
+    one visit for all looks within ten minutes."""
+    stories = news.get("stories", [])
+    if news.get("building") or not stories:
+        return news
+    with views_lock:
+        done = {u for u, v in views.items() if v[1] or v[0] >= SHOWN_MOST}
+    keep = [s for s in stories if s["url"] not in done]
+    if len(keep) < len(stories):
+        keep += [s for s in feed_more([s["url"] for s in stories], len(stories) - len(keep))["stories"]
+                 if s["url"] not in done]
+    if not keep:
+        return news
+    now = int(time.time())
+    with views_lock:
+        for s in keep:
+            got = views.setdefault(s["url"], [0, 0, 0])
+            if now - got[2] > 600:
+                got[0], got[2] = got[0] + 1, now
+        views_keep()
+    return dict(news, stories=keep)
+
+
+def near(url, most=5):
+    """Stories from the shelf that go with this one: first by the words
+    they share with it, where a word that few stories have counts most,
+    then by its topic and by what the owner likes. From another topic of
+    the same area a story comes only when it shares more than one word. A story that the owner
+    opened before is left out. Nothing leaves the board for this."""
+    with shelf.lock:
+        every = list(shelf.all.values())
+    this = next((s for s in every + saved() if s.get("url") == url), None)
+    if not this:
+        return []
+    text = lambda s: set(terms(" ".join([s.get("full") or s.get("title", ""), s.get("summary") or ""])))
+    mine = text(this)
+    if not mine:
+        return []
+    bags = [(s, text(s)) for s in every if s["url"] != url]
+    count = {}
+    for _, bag in bags:
+        for w in bag & mine:
+            count[w] = count.get(w, 0) + 1
+    with views_lock:
+        opened = {u for u, v in views.items() if v[1]}
+    now, out = time.time(), []
+    for s, bag in bags:
+        if s["url"] in opened or s.get("title") == this.get("title"):
+            continue
+        shared = sum(math.log(1 + len(bags) / count[w]) for w in bag & mine)
+        # Another topic of the same area needs more than one word in common;
+        # another area does not come: there a shared word is mostly chance.
+        if s.get("topic") != this.get("topic") and (s.get("area") != this.get("area") or len(bag & mine) < 2):
+            continue
+        worth = (shared + (1.2 if s.get("topic") == this.get("topic") else 0.4 if s.get("area") == this.get("area") else 0)
+                 + taste.like(s.get("area", ""), s.get("topic", ""), s.get("host", ""))
+                 - 0.2 * (now - s.get("got", now)) / 86400.0)
+        out.append((worth, s))
+    out.sort(key=lambda x: -x[0])
+    picked, titles = [], set()
+    for _, s in out:
+        # The same news from two sites is one row.
+        key = " ".join(terms(s.get("title", ""))[:5])
+        if key in titles:
+            continue
+        titles.add(key)
+        picked.append(s)
+        if len(picked) == most:
+            break
+    return picked
 
 
 def feed_more(have, most=6):
@@ -2743,7 +2908,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/start":
                 # All that the first screen needs, in one answer.
                 self.reply(200, {"facts": [{"id": f["id"], "text": f["text"], "group": f.get("group", "other")}
-                                           for f in memory.facts()], "docs": docs.listing(), "feed": feed_now(),
+                                           for f in memory.facts()], "docs": docs.listing(), "feed": first_page(feed_now()),
                                  "saved": saved()})
             elif self.path == "/tidy/facts" and self.on_board():
                 self.reply(200, {"facts": memory.facts(), "groups": memory.groups(),
@@ -2758,6 +2923,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {"starred": starred()})
             elif self.path == "/saved":
                 self.reply(200, {"saved": saved()})
+            elif self.path.startswith("/near?"):
+                self.reply(200, {"stories": near(urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                                                 .get("url", [""])[0])})
+            elif self.path.startswith("/word?"):
+                text = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("q", [""])[0].strip()
+                got = word_for(text) if WORD.fullmatch(text) else None
+                self.reply(200 if got else 404, got or {"error": "no translation"})
             elif self.path.startswith("/story?"):
                 # The article behind a story of the briefing or a kept one,
                 # and no other page: the board is not a way to fetch any address.
@@ -2831,7 +3003,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(400, {"error": "apply, restore or ask"})
             elif self.path == "/compact":
                 req = json.loads(self.body())
-                self.reply(200, compact("/undo" if req.get("undo") is True else "/run", True))
+                self.reply(200, compact("/undo" if req.get("undo") is True else "/seen" if req.get("seen") is True
+                                        else "/run", True))
             elif self.path == "/starred":
                 req = json.loads(self.body(200000))
                 if isinstance(req.get("save"), dict):

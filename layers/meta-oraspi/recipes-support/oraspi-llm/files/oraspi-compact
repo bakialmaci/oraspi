@@ -4,7 +4,7 @@
 The assistant gathers facts about its owner while they talk. Over time some
 say the same thing twice, some sit in the wrong part of life, some are
 broken sentences and some are no facts about the owner at all. This service
-goes over the memory every six hours, and when it is asked to:
+goes over the memory every minute, and when it is asked to:
 
   1. On the board, without a model: facts that say the same in the same
      words, and lines that are too short to mean anything, are removed.
@@ -16,7 +16,10 @@ goes over the memory every six hours, and when it is asked to:
      owner. Every change is checked here before it is made (see sound()).
 
 A fact that was looked at is not sent again until it changes, so a round
-costs a request or two, and nothing when the memory did not change.
+costs a request or two when there is a new fact, and nothing when the
+memory did not change: then it is a look at the facts and no more, and
+nothing is written to the card. When no model answers, the models are
+left alone for a quarter of an hour.
 
 The memory belongs to oraspi-brain, so this service never writes it: it
 reads and changes the facts through oraspi-brain on 127.0.0.1:8081, which
@@ -26,7 +29,8 @@ change is written to /data/brain/compact.log, and "undo" puts the last copy
 back.
 
   GET  /health   answers when the service runs
-  GET  /state    when it ran, what it did, the last changes
+  GET  /state    when it ran, and the changes that the owner has not seen yet
+  POST /seen     the owner saw the changes: do not show them again
   POST /run      go over the memory now
   POST /undo     put back the facts as they were before the last round
 
@@ -47,7 +51,8 @@ DIR = "/data/brain"
 STATE = DIR + "/compact.json"
 LOG = DIR + "/compact.log"
 COPIES = DIR + "/compact.d"
-EVERY = 6 * 3600
+EVERY = 60
+REST = 900          # after no model answered, seconds without asking one
 BATCH = 60
 CALLS = 6           # requests to a model in one round, at most
 LOG_LINES = 400
@@ -79,7 +84,7 @@ TASK = (
 
 lock = threading.Lock()
 wake = threading.Event()
-state = {"at": 0, "due": 0, "running": False, "note": "", "last": {}, "checked": {}}
+state = {"at": 0, "due": 0, "seen": 0, "rest": 0, "running": False, "note": "", "last": {}, "checked": {}}
 
 
 def brain(path, body=None, wait=60):
@@ -100,7 +105,7 @@ def keep(path, obj):
 
 
 def save_state():
-    keep(STATE, {k: state[k] for k in ("at", "due", "note", "last", "checked")})
+    keep(STATE, {k: state[k] for k in ("seen", "note", "last", "checked")})
 
 
 def log(lines):
@@ -279,20 +284,20 @@ def round_():
     copied, count = [False], {"rewrite": 0, "group": 0, "merge": 0, "drop": 0}
     for c in apply(by_hand(got["facts"]), got, copied):
         count["drop"] += 1
-    note, more = "", False
-    if got.get("share"):
-        got = brain("/tidy/facts")
-        parts = batches(got["facts"])
-        more = len(parts) > CALLS
-        for batch in parts[:CALLS]:
+    note = ""
+    if got.get("share") and time.time() >= state["rest"]:
+        if copied[0]:
+            got = brain("/tidy/facts")
+        for batch in batches(got["facts"])[:CALLS]:
             text = "\n".join("%d [%s] %s" % (f["id"], f.get("group", "other"), f["text"]) for f in batch)
             try:
                 answer = brain("/tidy/ask", {"task": TASK % ", ".join(got["groups"]), "text": text}, 150).get("answer")
             except (OSError, ValueError):
                 answer = None
             if not isinstance(answer, dict):
-                note = "no model answered for a part of the memory: it is tried again next time"
-                continue
+                note = "no model answered for a part of the memory: it is tried again in a while"
+                state["rest"] = time.time() + REST
+                break
             made = apply(checked(batch, got["groups"], answer), got, copied)
             for c in made:
                 if c["do"] in count:
@@ -306,15 +311,17 @@ def round_():
                 else:
                     state["checked"][str(f["id"])] = mark(dict(f, text=c.get("text", f["text"]),
                                                                group=c.get("group", f.get("group", "other"))))
-    else:
+    elif not got.get("share"):
         note = "sharing is off: only doubles are removed (oraspi-llm share on lets a model tidy the rest)"
-    left = {str(f["id"]) for f in brain("/tidy/facts")["facts"]}
-    state["checked"] = {k: v for k, v in state["checked"].items() if k in left}
+    else:
+        note = state["note"]
     now = int(time.time())
-    state.update(at=now, due=now + EVERY, note=note, last=dict(count, facts=len(left)))
-    if more:
-        # A big memory is gone over in parts: the next one in a quarter of an hour.
-        state.update(due=now + 900, note=note or "a part is done, the next part follows soon")
+    if copied[0]:
+        left = {str(f["id"]) for f in brain("/tidy/facts")["facts"]}
+        state["checked"] = {k: v for k, v in state["checked"].items() if k in left}
+        # The last round that changed something.
+        state["last"] = dict(count, facts=len(left), at=now)
+    state.update(at=now, due=now + EVERY, note=note)
 
 
 def undo():
@@ -339,22 +346,25 @@ def undo():
 
 def worker():
     while True:
-        # Six hours after the last round; the very first one two minutes
-        # after the start, when the assistant is up.
-        wake.wait(max(1, (state["due"] or time.time() + 120) - time.time()))
+        # A minute after the last round; the first one a minute after the
+        # start, when the assistant is up.
+        wake.wait(max(1, (state["due"] or time.time() + 60) - time.time()))
         wake.clear()
         with lock:
+            before = json.dumps([state[k] for k in ("seen", "note", "last", "checked")], sort_keys=True)
             state["running"] = True
             try:
                 round_()
             except (OSError, ValueError, KeyError, TypeError) as e:
-                # The assistant is not up, or the card is full: again in a quarter of an hour.
-                state.update(due=int(time.time()) + 900, note="could not finish: " + type(e).__name__)
+                # The assistant is not up, or the card is full: again in two minutes.
+                state.update(due=int(time.time()) + 120, note="could not finish: " + type(e).__name__)
             state["running"] = False
-            try:
-                save_state()
-            except OSError:
-                pass
+            # A round that changed nothing writes nothing to the card.
+            if json.dumps([state[k] for k in ("seen", "note", "last", "checked")], sort_keys=True) != before:
+                try:
+                    save_state()
+                except OSError:
+                    pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -377,7 +387,8 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/state":
             self.reply(200, {"at": state["at"], "next": state["due"],
                              "running": state["running"], "note": state["note"], "last": state["last"],
-                             "undo": bool(os.path.isdir(COPIES) and os.listdir(COPIES)), "log": logged()})
+                             "undo": bool(os.path.isdir(COPIES) and os.listdir(COPIES)),
+                             "log": [c for c in logged() if c.get("at", 0) > state["seen"]]})
         else:
             self.reply(404, {"error": "not found"})
 
@@ -386,6 +397,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/run":
             wake.set()
             self.reply(200, {"started": True})
+        elif self.path == "/seen":
+            with lock:
+                state["seen"] = int(time.time())
+                save_state()
+            self.reply(200, {"seen": True})
         elif self.path == "/undo":
             try:
                 self.reply(200, {"facts": undo()})
@@ -398,7 +414,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     try:
         with open(STATE) as f:
-            state.update({k: v for k, v in json.load(f).items() if k in ("at", "due", "note", "last", "checked")})
+            state.update({k: v for k, v in json.load(f).items() if k in ("seen", "note", "last", "checked")})
     except (OSError, ValueError):
         pass
     threading.Thread(target=worker, daemon=True).start()

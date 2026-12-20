@@ -548,7 +548,8 @@ The files are never sent. The sorting also fills the memory, on the board:
   of your own (an account, an address). A group can be one of your own:
   choose "new group...". **Memory** shows the picture made from them.
 - **Kept tidy.** A service of its own, `oraspi-compact`, goes over the
-  memory every six hours. On the board it removes facts that say the same
+  memory every minute. A round on a memory that did not change is one
+  look at the facts: no model is asked and nothing is written. On the board it removes facts that say the same
   in the same words. With `oraspi-llm share on` a remote model also reads
   the facts that are new or changed: it may make an unclear sentence
   clear, move a fact to the right group, join two facts that say the same,
@@ -557,9 +558,24 @@ The files are never sent. The sorting also fills the memory, on the board:
   no "not", and may bring in almost no new word; notes of your own hand
   are only moved, never rewritten or dropped; and only a few facts may go
   in one round. A fact that was looked at is not sent again until it
-  changes. Under **Kept tidy** in the Facts section you see what was
-  changed, start a round, and undo the last one; the facts of the last ten
-  rounds are kept in `/data/brain/compact.d`.
+  changes. When a round changed something, **Just tidied** shows in the
+  Facts section with what was changed and a way to undo the last round;
+  "Got it" puts it away, and it stays away while there is nothing new. The
+  list of facts follows the service while it is open. The facts of the
+  last ten rounds that changed something are kept in
+  `/data/brain/compact.d`.
+- **Words in your languages.** A double press on a word of a story or of
+  an answer turns it into Turkish, the next one into Dutch, the third
+  brings the word back. The board keeps every word that it was asked in
+  `/data/brain/words.json`, so a word costs a request only the first time
+  (to MyMemory, a free translation memory; only the word goes there).
+- **More like this.** Under an open story stand up to five stories that
+  go with it: ones that share its rare words, of its topic first, and
+  weighed by what you like. They come from the stories the board already
+  has, so nothing is searched and nothing leaves the board.
+- **No story again and again.** A story that you opened, or that stood on
+  the first screen on three visits, has had its turn: another story takes
+  its place. What you open and read also counts for what comes next.
 - **One picture.** With `oraspi-llm share on`, a remote model joins the
   facts into a profile: who you are, the people around you and what you do
   together, work and study in order of time, daily life, interests, places
@@ -592,7 +608,10 @@ for real steps, a table only when the answer is a grid of several things
 with the same fields, and code. Under each answer are the model, the
 web pages it used as links, what went into the memory, and the time it
 took. It fits a phone and follows the light or dark setting of the device.
-**New chat** starts a conversation with a context of its own; the last
+From a conversation, the arrow in the header, the back button of the
+browser or phone, or a swipe to the right goes back to the first screen,
+to the place where you were reading; the conversation stays under
+**Chats**. **New chat** starts a conversation with a context of its own; the last
 three before it stay under **Chats**, kept in the browser. A line at the
 foot of the page shows the board live: processor, heat, memory, storage,
 ping, Wi-Fi signal and how many remote models can be asked.
