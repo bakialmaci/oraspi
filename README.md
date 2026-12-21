@@ -336,6 +336,7 @@ kept, so it can be used in scripts.
 | `oraspi-llm remote URL MODEL [TOOL [ROUTER]]` | Use a bigger model on the internet for messages that are not about you. `off` removes it. |
 | `oraspi-llm share on\|off` | Let the remote model see the facts of the memory that fit a question. Off by default. |
 | `oraspi-llm compact` | Show what `oraspi-compact` did to the memory. `now` starts a round, `undo` puts back the facts of before the last round. |
+| `oraspi-llm eval` | Print how often the memory finds the right fact for a question. `make` writes the questions first (needs `share on`). |
 | `/etc/init.d/oraspi-llm restart` | Restart the model server and the assistant. `stop` frees their RAM. |
 | `wpa_cli status` | Show the Wi-Fi connection. |
 | `ip addr` | Show the IP addresses. |
@@ -547,6 +548,25 @@ The files are never sent. The sorting also fills the memory, on the board:
   press Enter, move it to another group, remove it, search, or add a note
   of your own (an account, an address). A group can be one of your own:
   choose "new group...". **Memory** shows the picture made from them.
+- **Found by meaning, without a model at the time of the question.** A
+  fact is found by the words it shares with your message: a rare word
+  counts more than a common one, and a word that only starts the same
+  still counts. With `oraspi-llm share on` a remote model also gives each
+  new fact, once, the words a question about it may use in its place
+  ("car" for a fact about a Volvo). So a fact that shares no word with
+  the question is found too, and the search itself stays on the board and
+  takes a few milliseconds.
+- **Now and then.** A fact that changes keeps what was true before, with
+  the month it ended: the assistant can say that you lived somewhere else
+  until last spring. A new fact carries the month from which it is known.
+- **What you asked before.** Your own typed questions are kept with the
+  day, the newest 1500, on the board. When a new question goes with
+  earlier ones, the model sees them with their dates.
+- **Measured.** `oraspi-llm eval make` lets a remote model write one
+  question for every fact, in other words than the fact. `oraspi-llm eval`
+  asks the memory each question and prints how often the right fact is
+  among the first 8 and the first 40. A change to the search is judged by
+  this number. The questions stay on the board.
 - **Kept tidy.** A service of its own, `oraspi-compact`, goes over the
   memory every minute. A round on a memory that did not change is one
   look at the facts: no model is asked and nothing is written. On the board it removes facts that say the same
@@ -753,7 +773,11 @@ For the briefing the search asks only the two news feeds, and it reads the
 page of a story when you open it on the chat page.
 
 `oraspi-keep` runs the model server, the assistant and the search. It starts
-one again within 3 seconds when it stops. The assistant and the search are
+one again within 6 seconds when it stops. The model runs a little below the
+other services in priority, so the page stays quick while it works, and the
+board has 384 MB of packed swap in RAM (zram, LZ4): when memory runs short,
+resting pages are packed in place of a program being stopped, and nothing
+is written to the card for it. The assistant and the search are
 also started again when they do not answer three times in a row, so a frozen
 one is back within a minute.
 

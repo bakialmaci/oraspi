@@ -4,6 +4,11 @@ FILESEXTRAPATHS:prepend := "${THISDIR}/files:"
 # compressed module makes the kernel log "Invalid ELF header magic" each time.
 SRC_URI += "file://no-module-compress.cfg"
 
+# Swap in RAM, packed (zram): the board has 1 GB and no swap on the card.
+# When memory runs short, pages that rest are packed in place of a program
+# being stopped. Set up by the oraspi-llm init script.
+SRC_URI += "file://zram.cfg"
+
 # The SD slot has no write-protect switch: say so in the device tree, so the
 # kernel does not warn about it at boot.
 SRC_URI += "file://0001-ARM-dts-bcm2708-rpi-SD-slot-has-no-write-protect-switch.patch"

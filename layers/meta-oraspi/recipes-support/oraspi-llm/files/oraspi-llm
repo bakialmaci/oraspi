@@ -21,6 +21,8 @@
 #                                   more services beside the first one. A service
 #                                   that has no requests left rests, and the next
 #                                   one is asked. "main" is the first service.
+#   eval [make]                   how often the memory finds the right fact; make
+#                                   the questions for it (needs share on)
 #   compact [now|undo]              what oraspi-compact did to the memory; go over
 #                                   it now; put back the facts of before the last round
 #   key add | list | remove N | password
@@ -422,6 +424,41 @@ cmd_lock() {
     esac
 }
 
+# How well the memory is found: see the test in oraspi-brain.
+cmd_eval() {
+    url=http://127.0.0.1:8081/eval
+    case "${1:-}" in
+    "")
+        curl -fsS -m 60 $url | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+if not s.get("questions"):
+    sys.exit("No questions yet. Make them with: oraspi-llm eval make")
+print("Questions: %d, one for a fact. Share of them whose fact the memory finds:" % s["questions"])
+print("  by the words of the question alone:  first 8: %s %%   first 40: %s %%" % (s["blind_8"], s["blind_40"]))
+print("  with the right group named as well:  first 8: %s %%   first 40: %s %%" % (s["sorted_8"], s["sorted_40"]))
+print("One search takes %s ms." % s["ms_a_question"])
+' || die "the assistant does not answer"
+        ;;
+    make)
+        # In parts: a model writes the questions, 120 facts a request to the board.
+        while :; do
+            left=$(curl -fsS -m 240 -X POST -d '{}' $url | python3 -c 'import json, sys; s = json.load(sys.stdin); print(s.get("left", s.get("error")))') \
+                || die "the assistant does not answer"
+            case "$left" in
+            0) break ;;
+            *[!0-9]*) die "$left" ;;
+            esac
+            [ "$left" = "${before:-}" ] && die "no model answered for $left facts: try again later"
+            before=$left
+            echo "$left facts still wait for a question."
+        done
+        echo "Every fact has a question. See the result with: oraspi-llm eval"
+        ;;
+    *) die "usage: oraspi-llm eval [make]" ;;
+    esac
+}
+
 cmd_compact() {
     url=http://127.0.0.1:8083
     case "${1:-}" in
@@ -462,6 +499,7 @@ key) cmd_key "$@" ;;
 share) cmd_share "$@" ;;
 lock) cmd_lock "$@" ;;
 compact) cmd_compact "$@" ;;
+eval) cmd_eval "$@" ;;
 lan)
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM

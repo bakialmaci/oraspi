@@ -713,12 +713,14 @@ class Memory:
         except (OSError, ValueError):
             self.data = {"next": 1, "facts": []}
         self.data.setdefault("topics", {})
+        self.index = None
 
     def facts(self):
         with self.lock:
             return [dict(f) for f in self.data["facts"]]
 
     def _save(self):
+        self.index = None
         tmp = MEMORY + ".new"
         with open(tmp, "w") as f:
             json.dump(self.data, f, indent=1)
@@ -746,10 +748,17 @@ class Memory:
                     # assistant picks up by itself takes its place.
                     if kind == "learned" and f.get("kind") == "said":
                         return None
-                    f.update(text=text, group=group if group != "other" else f.get("group", "other"))
+                    # What was true before is not thrown away: the fact keeps
+                    # its last three states, each with the day it ended. A
+                    # running note on what the owner reads is no such change.
+                    if not f.get("about", "").startswith("interest"):
+                        f["was"] = (f.get("was", []) + [{"text": f["text"], "until": int(time.time())}])[-3:]
+                    f.update(text=text, at=int(time.time()),
+                             group=group if group != "other" else f.get("group", "other"))
                     self._save()
                     return f["id"]
-            fact = {"id": self.data["next"], "text": text, "kind": kind, "about": about, "group": group}
+            fact = {"id": self.data["next"], "text": text, "kind": kind, "about": about, "group": group,
+                    "at": int(time.time())}
             self.data["next"] += 1
             facts.append(fact)
             # Full: the oldest learned fact goes first, then the oldest of all.
@@ -802,19 +811,65 @@ class Memory:
         """Who the owner is: the newest facts of the group "me"."""
         return [f for f in self.facts() if f.get("group") == "me"][-12:]
 
+    def _index(self):
+        """The words of every fact, made once after each change: its own
+        words, and the words that a question about it may use in their
+        place (see key_facts). And how rare each word is: a word that few
+        facts have says more than one that many have."""
+        with self.lock:
+            if self.index is None:
+                facts = [dict(f) for f in self.data["facts"]]
+                own = [set(terms(f["text"] + " " + f.get("about", ""))) - {"user"} for f in facts]
+                keys = [set(terms(f.get("keys", ""))) - bag if f.get("keyed") == f["text"] else set()
+                        for f, bag in zip(facts, own)]
+                count = {}
+                for bag in own:
+                    for w in bag:
+                        count[w] = count.get(w, 0) + 1
+                self.index = (facts, own, keys, count)
+            return self.index
+
     def related(self, group, text, most=8):
-        """The facts that fit a message: those of its group and those that
-        share a word with it, the best first. A message about who the owner
+        """The facts that fit a message, the best first. A fact fits by the
+        words it shares with the message: a rare word counts more than a
+        common one, a word that only starts the same counts less, and so
+        does a word that is not in the fact but goes with it. A fact of the
+        group of the message starts ahead. A message about who the owner
         is (the group "me") fits all of them: the newest come."""
         if group == "me":
             return self.facts()[-most:]
-        asked = set(terms(text))
+        facts, own, keys, count = self._index()
+        asked = set(terms(text)) - {"user"}
+        rare = lambda w: math.log(1 + len(facts) / count.get(w, 0.5))
         scored = []
-        for n, f in enumerate(self.facts()):
-            score = len(asked & set(terms(f["text"] + " " + f.get("about", "")))) + (f.get("group") == group != "other")
+        for n, f in enumerate(facts):
+            score = 0.0
+            for a in asked:
+                if a in own[n]:
+                    score += rare(a)
+                elif a in keys[n]:
+                    score += 0.6 * rare(a)
+                elif len(a) >= 5:
+                    near = [b for b in own[n] if b[:5] == a[:5]]
+                    if near:
+                        score += 0.8 * rare(near[0])
+            if f.get("group") == group != "other":
+                score += 1.0
             if score:
                 scored.append((score, n, f))
         return [f for _, _, f in sorted(scored, key=lambda s: (-s[0], -s[1]))[:most]]
+
+    def unkeyed(self, most=40):
+        with self.lock:
+            return [dict(f) for f in self.data["facts"] if f.get("keyed") != f["text"]][:most]
+
+    def set_keys(self, got):
+        """Keep the words that go with facts. got: {number: (text, words)}."""
+        with self.lock:
+            for f in self.data["facts"]:
+                if f["id"] in got and got[f["id"]][0] == f["text"]:
+                    f.update(keys=got[f["id"]][1], keyed=f["text"])
+            self._save()
 
     def asked_about(self, topic):
         """Count a subject the owner asks about. True the third time."""
@@ -875,6 +930,186 @@ class Memory:
 
 memory = Memory()
 page_kept = {}
+
+
+def month_of(at):
+    return time.strftime("%B %Y", time.localtime(at))
+
+
+def told(fact):
+    """A fact as a model reads it: with the month from which it is known,
+    and with what was true before it, so that the model can tell now from
+    then."""
+    text = fact["text"]
+    if fact.get("was"):
+        text += " (since %s; before that: %s)" % (month_of(fact.get("at") or fact["was"][-1]["until"]), "; ".join(
+            '"%s" until %s' % (w["text"], month_of(w["until"])) for w in fact["was"][-2:]))
+    elif fact.get("at"):
+        text += " (known since %s)" % month_of(fact["at"])
+    return text
+
+
+# --- What the owner asked before, with the day: so that "as I asked last
+# week" has something to stand on. Only the owner's own typed messages, the
+# newest 1500, on the board.
+EPISODES = DIR + "/episodes.json"
+episodes_lock = threading.Lock()
+try:
+    with open(EPISODES) as _f:
+        episodes = json.load(_f)
+except (OSError, ValueError):
+    episodes = []
+
+
+def note_episode(text):
+    with episodes_lock:
+        episodes.append({"at": int(time.time()), "text": " ".join(text.split())[:240]})
+        del episodes[:-1500]
+        tmp = EPISODES + ".new"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump(episodes, f)
+        os.replace(tmp, EPISODES)
+
+
+def past(text, most=3):
+    """Earlier messages of the owner that go with this one: they share at
+    least two words of weight with it, rare words first. Not the ones of
+    the last ten minutes: those are in the conversation itself."""
+    asked = set(terms(text))
+    with episodes_lock:
+        old = [e for e in episodes if time.time() - e["at"] > 600]
+    if len(asked) < 2 or not old:
+        return []
+    bags = [set(terms(e["text"])) for e in old]
+    count = {}
+    for bag in bags:
+        for w in bag:
+            count[w] = count.get(w, 0) + 1
+    scored = []
+    for e, bag in zip(old, bags):
+        both = asked & bag
+        if len(both) >= 2 and bag != asked:
+            scored.append((sum(math.log(1 + len(old) / count[w]) for w in both), e["at"], e))
+    out, seen = [], set()
+    for _, _, e in sorted(scored, key=lambda x: (-x[0], -x[1])):
+        if e["text"].lower() not in seen:
+            seen.add(e["text"].lower())
+            out.append(e)
+        if len(out) == most:
+            break
+    return sorted(out, key=lambda e: e["at"])
+
+
+def told_past(found):
+    return ("\nWhat the user asked you before on this, with the day. Use it only when it helps, for one "
+            "to see what they come back to:\n"
+            + "\n".join("- %s: %s" % (time.strftime("%d %B %Y", time.localtime(e["at"])), e["text"]) for e in found))
+
+# --- How well the memory is found: a test of the board's own, so that a
+# change to the search is judged by a number and not by a feeling. For every
+# fact a model writes one question that the owner could ask and that this
+# fact answers, in other words than the fact. The test then asks the memory
+# each question and counts how often the fact is among what comes back. The
+# questions stay on the board.
+KEYS_TASK = ("Each line is a numbered fact about one person, 'the user'. For every fact give 8 to 12 single "
+             "lowercase English words that are NOT in the fact but that the user may use when asking about it "
+             "later: synonyms, the wider word, the category, the question it answers (age, job, name, home, "
+             'diet, hobby ...), related verbs. Reply with JSON only: {"k": {"NUMBER": ["word", ...], ...}}.')
+
+
+def key_facts(conf, rounds=1):
+    """Give facts the words that a question about them may use in place of
+    their own ("car" for a fact about a Volvo). The search then finds a
+    fact that shares no word with the question, without a model at the
+    time of the question. One request for 40 facts, only for new or
+    changed ones. Returns how many still wait."""
+    for _ in range(rounds):
+        todo = memory.unkeyed()
+        if not todo or not conf:
+            break
+        got = ask_json(conf, KEYS_TASK, "\n".join("%d %s" % (f["id"], f["text"]) for f in todo), 3000) or {}
+        made = got.get("k") if isinstance(got.get("k"), dict) else {}
+        keep = {}
+        for f in todo:
+            new = made.get(str(f["id"]))
+            new = [w.lower() for w in new if isinstance(w, str) and re.fullmatch(r"[A-Za-z][A-Za-z-]{1,24}", w)][:14] \
+                if isinstance(new, list) else []
+            # A fact that got none is marked too, so it is not asked again and again.
+            keep[f["id"]] = (f["text"], " ".join(new))
+        if not made:
+            break
+        memory.set_keys(keep)
+    return len(memory.unkeyed(1000))
+
+
+EVAL = DIR + "/eval.json"
+EVAL_TASK = ("Each line is a numbered fact about one person, 'the user'. For every fact write one short question "
+             "that the user could ask an assistant later and that this fact answers. Write it as the user would "
+             "(I, my). Use other words than the fact where you can: a synonym, a wider word, another form. "
+             'Reply with JSON only: {"q": {"NUMBER": "question", ...}}.')
+
+
+def eval_read():
+    try:
+        with open(EVAL) as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def eval_make(conf):
+    """Questions for the facts that have none yet, at most 3 requests a call.
+    Returns how many facts still wait."""
+    kept = eval_read()
+    facts = memory.facts()
+    # A question goes with the words of its fact: a fact that changed gets a new one.
+    kept = {k: v for k, v in kept.items() if any(str(f["id"]) == k and f["text"] == v.get("fact") for f in facts)}
+    todo = [f for f in facts if str(f["id"]) not in kept]
+    for n in range(0, min(len(todo), 120), 40):
+        part = todo[n:n + 40]
+        got = ask_json(conf, EVAL_TASK, "\n".join("%d %s" % (f["id"], f["text"]) for f in part), 2500) or {}
+        asked = got.get("q") if isinstance(got.get("q"), dict) else {}
+        for f in part:
+            q = asked.get(str(f["id"]))
+            if isinstance(q, str) and 8 <= len(q) <= 200:
+                kept[str(f["id"])] = {"fact": f["text"], "q": " ".join(q.split())}
+    tmp = EVAL + ".new"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(kept, f)
+    os.replace(tmp, EVAL)
+    return len([f for f in facts if str(f["id"]) not in kept])
+
+
+def eval_run(show=0):
+    """Ask the memory every question. "blind": only the words of the
+    question. "sorted": with the group of the fact, as when the model that
+    sorts a message names the right group. For each: the share of questions
+    whose fact is among the first 8 (what the model on the board gets) and
+    among the first 40 (what a model on the internet gets)."""
+    kept, out = eval_read(), {"questions": 0}
+    by_id = {str(f["id"]): f for f in memory.facts()}
+    pairs = [(by_id[k], v["q"]) for k, v in kept.items() if k in by_id and by_id[k]["text"] == v.get("fact")]
+    out["questions"] = len(pairs)
+    if not pairs:
+        return out
+    began, missed = time.time(), []
+    for name in ("blind", "sorted"):
+        for most in (8, 40):
+            hits = 0
+            for f, q in pairs:
+                group = f.get("group", "other") if name == "sorted" else "other"
+                # The group "me" gives the newest facts whatever is asked: test the search itself.
+                got = memory.related(group if group != "me" else "other", q, most)
+                found = any(g["id"] == f["id"] for g in got)
+                hits += found
+                if not found and name == "blind" and most == 8:
+                    missed.append({"q": q, "fact": f["text"]})
+            out["%s_%d" % (name, most)] = round(100.0 * hits / len(pairs), 1)
+    out["ms_a_question"] = round(1000 * (time.time() - began) / (4 * len(pairs)), 2)
+    if show:
+        out["missed"] = missed[:show]
+    return out
 
 
 def compact(path, post=False):
@@ -2506,6 +2741,8 @@ def student():
                 memory.add(fact, "learned")
             docs.was_read(name, n)
         sort_facts(remote_settings())
+        if os.path.exists(SHARE):
+            key_facts(remote_settings())
         build_profile(remote_settings())
 
 
@@ -2681,7 +2918,12 @@ class Handler(BaseHTTPRequestHandler):
             about = ("\nWhat you know about the user. Use it when it makes the answer fit them better, and "
                      "do not repeat it back as a list. Leave out what does not belong to the question: no "
                      "tips about their other plans. What they tell you now is kept for you, so never say "
-                     "that you cannot remember:\n" + "\n".join("- " + f["text"] for f in known))
+                     "that you cannot remember. A fact may say since when it is known and what was true "
+                     "before: what is true now is the fact itself:\n" + "\n".join("- " + told(f) for f in known))
+        if os.path.exists(SHARE):
+            before = past(last)
+            if before:
+                about += told_past(before)
         if os.path.exists(SHARE):
             liked = sorted(((b["like"], b["name"]) for a in taste.table(taste_tree()) for b in a["branches"]
                             if b["like"] > 0.12), reverse=True)[:8]
@@ -2804,6 +3046,9 @@ class Handler(BaseHTTPRequestHandler):
         typed = req["messages"][-1].get("made") is not True
         chat_at[0] = time.time()
         asked_taste(last)
+        if typed:
+            # After the search for what goes with it: see remote().
+            threading.Timer(5, note_episode, [last]).start()
         # With a model on the internet: it sorts the message first and
         # answers a general one itself.
         conf = remote_settings()
@@ -2849,7 +3094,7 @@ class Handler(BaseHTTPRequestHandler):
             if n == len(turns) - 1:
                 after = FROM_FILES % "\n".join("[%s] %s" % f for f in found) if found else ""
                 if known:
-                    after = (KNOWN % "\n".join("- " + f["text"] for f in known) + " " + after).strip()
+                    after = (KNOWN % "\n".join("- " + told(f) for f in known) + " " + after).strip()
             when = TIME.match(clock) if isinstance(clock, str) else None
             if when:
                 day, date, month, year, hour = when.groups()
@@ -2910,6 +3155,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {"facts": [{"id": f["id"], "text": f["text"], "group": f.get("group", "other")}
                                            for f in memory.facts()], "docs": docs.listing(), "feed": first_page(feed_now()),
                                  "saved": saved()})
+            elif self.path.startswith("/eval") and self.on_board():
+                self.reply(200, eval_run(20 if self.path.endswith("?missed") else 0))
             elif self.path == "/tidy/facts" and self.on_board():
                 self.reply(200, {"facts": memory.facts(), "groups": memory.groups(),
                                  "share": bool(os.path.exists(SHARE) and remote_settings())})
@@ -3001,6 +3248,14 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(200, {"answer": ask_json(conf, req["task"], req["text"], 3000) if conf else None})
                 else:
                     self.reply(400, {"error": "apply, restore or ask"})
+            elif self.path == "/eval" and self.on_board():
+                conf = remote_settings() if os.path.exists(SHARE) else None
+                if not conf:
+                    self.reply(200, {"error": "sharing is off, or no model on the internet is set"})
+                elif json.loads(self.body() or b"{}").get("keys") is True:
+                    self.reply(200, {"left": key_facts(conf, 3)})
+                else:
+                    self.reply(200, {"left": eval_make(conf)})
             elif self.path == "/compact":
                 req = json.loads(self.body())
                 self.reply(200, compact("/undo" if req.get("undo") is True else "/seen" if req.get("seen") is True

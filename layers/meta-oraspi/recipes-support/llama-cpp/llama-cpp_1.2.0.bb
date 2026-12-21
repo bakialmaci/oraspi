@@ -16,6 +16,8 @@ inherit cmake
 # downloaded at build time (no prebuilt web UI, no llama-connect). The
 # "no assets available" note in log.do_compile is this: no web UI.
 EXTRA_OECMAKE = " \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DGGML_LTO=ON \
     -DBUILD_SHARED_LIBS=OFF \
     -DGGML_NATIVE=OFF \
     -DGGML_OPENMP=OFF \
@@ -33,6 +35,11 @@ EXTRA_OECMAKE = " \
     -DLLAMA_TESTS_INSTALL=OFF \
 "
 OECMAKE_TARGET_COMPILE = "llama-server"
+
+# The inner loops are the whole work of this program: build them with -O3
+# and let the linker inline across files.
+TARGET_CFLAGS:append = " -O3"
+TARGET_CXXFLAGS:append = " -O3"
 
 do_install() {
     install -D -m 0755 ${B}/bin/llama-server ${D}${bindir}/llama-server

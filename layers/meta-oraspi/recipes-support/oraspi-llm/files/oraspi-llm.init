@@ -59,14 +59,25 @@ start)
     /usr/sbin/oraspi-llm key apply 2> /dev/null || true
     # Lets a new computer that knows the password add its SSH key. As root.
     start-stop-daemon -S -q -b -m -p $PAIR_PID -x $KEEP -- - /usr/sbin/oraspi-pair
+    # Swap in RAM, packed: room to breathe when memory runs short, and
+    # nothing is written to the card for it.
+    if [ -e /sys/block/zram0/disksize ] && ! grep -q zram0 /proc/swaps; then
+        echo 384M > /sys/block/zram0/disksize
+        mkswap /dev/zram0 > /dev/null && swapon /dev/zram0
+    fi
     [ -f $MODEL ] || exit 0
     # The model is read into RAM once (no swap, so it stays there). Two slots
     # of 4096 tokens: one for the chat, one for the assistant's own work. The
-    # sampling defaults are the ones the model card gives.
+    # sampling defaults are the ones the model card gives. It runs a little
+    # below the rest (--prio -1), so the page stays quick while the model works.
     start-stop-daemon -S -q -o -b -m -p $PIDFILE -c llm -x $KEEP -- - $DAEMON \
         -m $MODEL --host 127.0.0.1 --port 8080 \
         -t 4 -c 8192 -np 2 -lm none -fit off -cram 64 \
-        --temp 0.1 --top-k 50 --repeat-penalty 1.05
+        --prio -1 --temp 0.1 --top-k 50 --repeat-penalty 1.05
+
+    # The Python services give freed memory back to the system: few arenas,
+    # and large blocks that are returned as soon as they are free.
+    export MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 MALLOC_MMAP_THRESHOLD_=131072
 
     # The assistant keeps its memory and its owner key here.
     mkdir -p /data/brain

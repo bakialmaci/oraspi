@@ -1,7 +1,7 @@
 #!/bin/sh
 # oraspi-keep URL COMMAND...: run COMMAND and keep it running.
 #
-# When COMMAND stops, it is started again within 3 seconds. When URL does
+# When COMMAND stops, it is started again within 6 seconds. When URL does
 # not answer three times in a row (one try every 10 seconds), COMMAND is
 # stopped and started again: a frozen program is back within a minute.
 # URL "-" means: no such check.
@@ -15,11 +15,12 @@ while :; do
     bad=0
     n=0
     while kill -0 $pid 2> /dev/null; do
-        # In the background, so the trap runs at once.
-        sleep 1 &
+        # In the background, so the trap runs at once. One look every five
+        # seconds: a look every second cost more than all the services at rest.
+        sleep 5 &
         wait $!
         n=$((n + 1))
-        [ "$url" != - ] && [ $((n % 10)) -eq 0 ] || continue
+        [ "$url" != - ] && [ $((n % 2)) -eq 0 ] || continue
         if curl -fs -m 5 -o /dev/null "$url"; then
             bad=0
         else
