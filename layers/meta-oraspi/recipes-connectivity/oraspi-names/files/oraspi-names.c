@@ -1,12 +1,7 @@
 /*
- * Make the board reachable by name on the local network, for the chat page:
- *
- * - answer multicast DNS questions for HOSTNAME.local with the board's IPv4
- *   address (RFC 6762, only what a name lookup needs);
- * - send every HTTP request on port 80 to https://HOSTNAME.local/.
- *
- * Started by /etc/init.d/oraspi-llm when the server is open to the network.
- * Runs as an unprivileged user.
+ * Make the board reachable by name on the local network: answer multicast DNS
+ * questions for HOSTNAME.local with the board's IPv4 address (RFC 6762, only
+ * what a name lookup needs). Runs as an unprivileged user.
  */
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -17,7 +12,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <unistd.h>
 
 #define MDNS_ADDR "224.0.0.251"
@@ -27,7 +21,7 @@
 #define TYPE_NSEC 47
 #define TYPE_ANY 255
 
-static char name[80];            /* "oraspi.local" */
+static char name[80];            /* "pizero.local" */
 static unsigned char wire[82];   /* the same as DNS labels */
 static size_t wire_len;
 
@@ -213,36 +207,15 @@ static void mdns(int s)
     sendto(s, r, n, 0, (struct sockaddr *)&to, sizeof(to));
 }
 
-static void redirect(int t)
-{
-    char buf[1024];
-    struct timeval tv = { 2, 0 };
-    int c = accept(t, NULL, NULL);
-
-    if (c < 0)
-        return;
-    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    if (read(c, buf, sizeof(buf)) > 0) {
-        int n = snprintf(buf, sizeof(buf),
-                         "HTTP/1.1 301 Moved Permanently\r\nLocation: https://%s/\r\n"
-                         "Content-Length: 0\r\nConnection: close\r\n\r\n", name);
-        if (write(c, buf, n) < 0) {
-            /* The client is gone. */
-        }
-    }
-    close(c);
-}
-
-static int listener(int type, int port)
+static int listener(int port)
 {
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port) };
-    int one = 1, s = socket(AF_INET, type, 0);
+    int one = 1, s = socket(AF_INET, SOCK_DGRAM, 0);
 
     if (s < 0)
         return -1;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-    if (bind(s, (struct sockaddr *)&a, sizeof(a)) < 0 || (type == SOCK_STREAM && listen(s, 8) < 0)) {
+    if (bind(s, (struct sockaddr *)&a, sizeof(a)) < 0) {
         close(s);
         return -1;
     }
@@ -252,7 +225,7 @@ static int listener(int type, int port)
 int main(void)
 {
     char host[64];
-    struct pollfd fds[2];
+    struct pollfd fd;
     unsigned char ttl = 255;
     size_t n;
 
@@ -269,22 +242,17 @@ int main(void)
     memcpy(wire + 1 + n, "\5local", 7);
     wire_len = n + 8;
 
-    fds[0].fd = listener(SOCK_DGRAM, MDNS_PORT);
-    fds[1].fd = listener(SOCK_STREAM, 80);
-    if (fds[0].fd < 0 || fds[1].fd < 0) {
+    fd.fd = listener(MDNS_PORT);
+    if (fd.fd < 0) {
         perror("oraspi-names: bind");
         return 1;
     }
-    fds[0].events = fds[1].events = POLLIN;
-    setsockopt(fds[0].fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
+    fd.events = POLLIN;
+    setsockopt(fd.fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
 
     for (;;) {
-        join(fds[0].fd);
-        if (poll(fds, 2, 10000) <= 0)
-            continue;
-        if (fds[0].revents & POLLIN)
-            mdns(fds[0].fd);
-        if (fds[1].revents & POLLIN)
-            redirect(fds[1].fd);
+        join(fd.fd);
+        if (poll(&fd, 1, 2000) > 0 && (fd.revents & POLLIN))
+            mdns(fd.fd);
     }
 }

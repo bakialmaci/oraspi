@@ -1,4 +1,4 @@
-SUMMARY = "oraspi network start: Wi-Fi and Ethernet with DHCP, then time sync"
+SUMMARY = "oraspi network start: Wi-Fi with DHCP, then time sync"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 

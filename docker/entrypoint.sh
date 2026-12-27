@@ -13,7 +13,7 @@ SRC=/src
 WORK=/work
 ENV_FILE=$SRC/.env
 OUT=$SRC/out
-MACHINE=raspberrypi3-64
+MACHINE=raspberrypi0-wifi
 IMAGE=oraspi-image
 
 die() {
@@ -33,18 +33,12 @@ Commands (run in the build container):
   help        Show this help
 
 On your computer, without the container:
-  ai          Chat with the language model on a running board
-  ai lan on   Open the chat page as https://oraspi.local (off: close it)
-  ai learn P  Teach the assistant a text file or a folder (docs: list them)
   ssh         Log in to the board
   ota         Send the last build to the board (--status, --rollback)
-  model FILE  Send a language model to the board
-  find        Print the address of the board
-  key         Show this computer's SSH key; "key add 'KEY'" lets another computer log in
 
-These find the board on the local network by themselves.
+The board is pizero.local. Set ORASPI_BOARD to use another name or address.
 
-Flash out/oraspi-raspberrypi3-64.wic.xz with scripts/flash.sh (Linux)
+Flash out/oraspi-raspberrypi0-wifi.wic.xz with scripts/flash.sh (Linux)
 or Raspberry Pi Imager (macOS, Windows).
 EOF
 }
@@ -81,7 +75,18 @@ fetch_layers() {
 enter_build_env() {
     fetch_layers
     export ORASPI_ENV_FILE=$ENV_FILE
-    export BB_ENV_PASSTHROUGH_ADDITIONS="ORASPI_ENV_FILE"
+    export BB_ENV_PASSTHROUGH_ADDITIONS="ORASPI_ENV_FILE BB_PRESSURE_MAX_MEMORY"
+    # From the environment, so a build folder made for another board is fine.
+    export MACHINE
+    # One job per CPU, but at most one per GB of memory (rounded up). No new
+    # task starts while the machine is short of memory.
+    local jobs gb
+    gb=$(awk '/^MemTotal/ { print int($2 / 1048576) + 1 }' /proc/meminfo)
+    jobs=$(nproc)
+    [ "$jobs" -le "$gb" ] || jobs=$gb
+    export BB_NUMBER_THREADS=${BB_NUMBER_THREADS:-$jobs}
+    export PARALLEL_MAKE=${PARALLEL_MAKE:--j $((jobs + 1))}
+    export BB_PRESSURE_MAX_MEMORY=${BB_PRESSURE_MAX_MEMORY:-20000}
     cd "$WORK"
     set +u
     TEMPLATECONF=$WORK/layers/meta-oraspi/conf/templates/default \

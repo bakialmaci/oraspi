@@ -2,7 +2,7 @@
 # Update a running oraspi board over SSH.
 #
 #   scripts/ota.sh BOARD [FILE.ota]  install an update (default: the last
-#                                    build, out/oraspi-raspberrypi3-64.ota)
+#                                    build, out/oraspi-raspberrypi0-wifi.ota)
 #   scripts/ota.sh BOARD --status    show the system in each slot
 #   scripts/ota.sh BOARD --rollback  go back to the system in the other slot
 #
@@ -70,7 +70,7 @@ confirm() {
 }
 
 update() {
-    file=${1:-$(dirname "$0")/../out/oraspi-raspberrypi3-64.ota}
+    file=${1:-$(dirname "$0")/../out/oraspi-raspberrypi0-wifi.ota}
     [ -f "$file" ] || die "$file not found. Build it with: ./oraspi build"
     start=$(date +%s)
     tmp=$(mktemp -d)

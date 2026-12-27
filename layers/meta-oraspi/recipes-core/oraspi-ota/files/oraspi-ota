@@ -254,7 +254,7 @@ cmd_install() {
             ;;
         esac
     done < manifest
-    [ -n "$rsum" ] && [ -f new/config.txt ] && [ -f new/cmdline.txt ] && [ -f new/kernel8.img ] ||
+    [ -n "$rsum" ] && [ -f new/config.txt ] && [ -f new/cmdline.txt ] && [ -f new/kernel.img ] ||
         die "the update is incomplete"
     [ "$(config_slot new/config.txt)" = "$target" ] || die "config.txt does not name slot $target"
     case " $(cat new/cmdline.txt) " in

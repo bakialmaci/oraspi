@@ -4,7 +4,7 @@
 # Required-Start:    $local_fs
 # Default-Start:     S
 # Default-Stop:      0 6
-# Short-Description: Wi-Fi and Ethernet with DHCP
+# Short-Description: Wi-Fi with DHCP
 ### END INIT INFO
 
 # Runs in the background so the rest of the boot does not wait for the network.
@@ -43,15 +43,10 @@ wifi() {
     dhcp wlan0
 }
 
-ethernet() {
-    wait_iface eth0 200 && dhcp eth0
-}
-
 case "$1" in
 start)
     ip link set lo up
     wifi < /dev/null > /dev/null 2>&1 &
-    ethernet < /dev/null > /dev/null 2>&1 &
     ;;
 stop)
     for f in $RUN/udhcpc.*.pid $RUN/wpa_supplicant.wlan0.pid; do

@@ -11,7 +11,7 @@ set -e
 
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 DEV="$1"
-IMG="${2:-$TOP/out/oraspi-raspberrypi3-64.wic.xz}"
+IMG="${2:-$TOP/out/oraspi-raspberrypi0-wifi.wic.xz}"
 BMAP="${IMG%.xz}.bmap"
 
 die() {

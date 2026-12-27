@@ -1,27 +1,19 @@
 #!/bin/sh
 # oraspi command line for Linux and macOS. Every command runs in the build
-# container, except those that talk to a running board: "ai", "ssh", "find",
-# "key", "ota" and "model". They find the board on the local network by themselves.
+# container, except "ssh" and "ota", which talk to the running board.
 # Run "./oraspi help" for the list of commands.
 set -e
 cd "$(dirname "$0")"
 
-# These talk to a running board: no build container.
+BOARD=${ORASPI_BOARD:-pizero.local}
 case "${1:-}" in
-ai | ssh | find | key | ota | model)
-    command -v python3 > /dev/null || { echo "error: python3 is not installed." >&2; exit 1; }
-    ;;
-esac
-case "${1:-}" in
-ai | ssh | find | key)
-    exec python3 scripts/chat.py "$@"
-    ;;
-ota | model)
-    script=scripts/$1.sh
+ssh)
     shift
-    board=$(python3 scripts/chat.py find)
-    echo "Board: $board"
-    exec "$script" "$board" "$@"
+    exec ssh "root@$BOARD" "$@"
+    ;;
+ota)
+    shift
+    exec scripts/ota.sh "$BOARD" "$@"
     ;;
 esac
 

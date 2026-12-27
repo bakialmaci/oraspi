@@ -1,15 +1,11 @@
-MACHINE ??= "raspberrypi3-64"
+MACHINE ??= "raspberrypi0-wifi"
 DISTRO ?= "oraspi"
 
 # Kept outside the build folder so a clean build reuses them.
 DL_DIR ?= "${TOPDIR}/../downloads"
 SSTATE_DIR ?= "${TOPDIR}/../sstate-cache"
 
-# Parallel jobs: one per CPU, but at most one per 2 GB of memory, so a small
-# Docker Desktop VM does not run out of memory.
-ORASPI_JOBS = "${@max(1, min(oe.utils.cpu_count(), os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') // 2**31))}"
-BB_NUMBER_THREADS ?= "${ORASPI_JOBS}"
-PARALLEL_MAKE ?= "-j ${ORASPI_JOBS}"
+# Parallel jobs (BB_NUMBER_THREADS, PARALLEL_MAKE) are set by docker/entrypoint.sh.
 
 USER_CLASSES ?= "buildstats"
 PATCHRESOLVE = "noop"

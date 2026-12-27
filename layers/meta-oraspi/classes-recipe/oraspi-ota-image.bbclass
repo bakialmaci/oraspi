@@ -1,7 +1,7 @@
 # A/B update layout and the update file (.ota) for the image.
 #
 # /boot holds the firmware, config.txt and one folder per slot:
-#   slot-a/  kernel8.img, device trees, overlays/, cmdline.txt (root on p2)
+#   slot-a/  kernel.img, device trees, overlays/, cmdline.txt (root on p2)
 #   slot-b/  the same with the root file system on p3
 # os_prefix in config.txt selects the slot. The board side is in
 # recipes-core/oraspi-ota.
@@ -23,7 +23,7 @@ IMAGE_ROOTFS_ALIGNMENT = "1024"
 IMAGE_ROOTFS_MAXSIZE = "262144"
 
 ORASPI_OTA_DIR = "${WORKDIR}/oraspi-ota"
-# Raspberry Pi 3 firmware in the root of /boot. With gpu_mem=16 it loads
+# Raspberry Pi firmware in the root of /boot. With gpu_mem=16 it loads
 # start_cd.elf; start.elf stays as the fallback. Updates do not replace it.
 ORASPI_OTA_FIRMWARE = "bootcode.bin start_cd.elf fixup_cd.dat start.elf fixup.dat"
 ORASPI_OTA_DTBS = "${@oraspi_ota_dtbs(d)}"

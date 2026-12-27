@@ -1,4 +1,4 @@
-SUMMARY = "oraspi image: minimal Raspberry Pi 3 system with Wi-Fi and SSH"
+SUMMARY = "oraspi image: minimal Raspberry Pi Zero W system with Wi-Fi and SSH"
 LICENSE = "MIT"
 
 inherit core-image oraspi-ota-image
@@ -22,7 +22,7 @@ IMAGE_INSTALL = " \
     kernel-module-brcmfmac \
     kernel-module-brcmfmac-cyw \
     kernel-module-ipv6 \
-    linux-firmware-rpidistro-bcm43455 \
+    linux-firmware-rpidistro-bcm43430 \
     wireless-regdb-static \
     wpa-supplicant \
     wpa-supplicant-cli \
@@ -32,7 +32,7 @@ IMAGE_INSTALL = " \
     oraspi-config \
     oraspi-network \
     oraspi-ota \
-    oraspi-llm \
+    oraspi-names \
 "
 
 # Stop the build if a file the board needs to boot and to be reached is missing.
@@ -40,7 +40,7 @@ ROOTFS_POSTPROCESS_COMMAND += "oraspi_check_rootfs"
 oraspi_check_rootfs() {
     for f in /sbin/init /etc/inittab /etc/init.d/oraspi-network /usr/sbin/wpa_supplicant /usr/sbin/dropbear \
              /usr/sbin/oraspi-ota /usr/sbin/oraspi-tryboot /etc/init.d/oraspi-ota \
-             /usr/bin/llama-server /usr/sbin/oraspi-llm /usr/sbin/oraspi-brain /usr/sbin/oraspi-names /usr/sbin/oraspi-datapart /sbin/mkfs.ext4; do
+             /usr/sbin/oraspi-names; do
         p=${IMAGE_ROOTFS}$f
         # Follow a link inside the image. Links can be absolute.
         if [ -L "$p" ]; then

@@ -1,0 +1,22 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          oraspi-names
+# Required-Start:    $local_fs
+# Default-Start:     5
+# Short-Description: Answer for HOSTNAME.local
+### END INIT INFO
+
+PIDFILE=/run/oraspi-names.pid
+
+case "$1" in
+start) start-stop-daemon -S -q -b -m -p $PIDFILE -c nobody -x /usr/sbin/oraspi-names ;;
+stop) start-stop-daemon -K -q -p $PIDFILE ;;
+restart)
+    $0 stop
+    $0 start
+    ;;
+*)
+    echo "Usage: $0 {start|stop|restart}" >&2
+    exit 1
+    ;;
+esac
