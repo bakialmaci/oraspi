@@ -1,0 +1,49 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          oraspi-tailscale
+# Required-Start:    $local_fs
+# Default-Start:     5
+# Short-Description: Reach the board from other networks with Tailscale
+### END INIT INFO
+
+# Runs only when the owner put Tailscale in /data/tailscale (see the README).
+# The programs and the login stay there through updates.
+#
+# It needs the tun module. Tailscale can also run without it (userspace
+# networking), but then every connection seems to come from 127.0.0.1, and
+# oraspi-brain opens its lock for that address. So there is no such fallback.
+DIR=/data/tailscale
+PIDFILE=/run/oraspi-tailscale.pid
+KEEP=/usr/sbin/oraspi-keep
+
+# start-stop-daemon does not know a running script by its name, so look here.
+running() {
+    pid=$(cat $PIDFILE 2> /dev/null) && grep -q oraspi-keep /proc/"$pid"/cmdline 2> /dev/null
+}
+
+case "$1" in
+start)
+    [ -x $DIR/tailscaled ] || exit 0
+    running && exit 0
+    modprobe tun
+    mkdir -p /run/tailscale
+    start-stop-daemon -S -q -b -m -p $PIDFILE -x $KEEP -- - \
+        $DIR/tailscaled --statedir=$DIR/state --socket=/run/tailscale/tailscaled.sock
+    ;;
+stop)
+    # oraspi-keep stops tailscaled and then itself.
+    if running; then
+        kill "$pid" 2> /dev/null || true
+        while kill -0 "$pid" 2> /dev/null; do sleep 1; done
+    fi
+    rm -f $PIDFILE
+    ;;
+restart)
+    $0 stop
+    $0 start
+    ;;
+*)
+    echo "Usage: $0 start|stop|restart" >&2
+    exit 1
+    ;;
+esac

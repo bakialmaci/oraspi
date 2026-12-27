@@ -22,6 +22,7 @@ IMAGE_INSTALL = " \
     kernel-module-brcmfmac \
     kernel-module-brcmfmac-cyw \
     kernel-module-ipv6 \
+    kernel-module-tun \
     linux-firmware-rpidistro-bcm43455 \
     wireless-regdb-static \
     wpa-supplicant \
@@ -33,6 +34,7 @@ IMAGE_INSTALL = " \
     oraspi-network \
     oraspi-ota \
     oraspi-llm \
+    oraspi-tailscale \
 "
 
 # Stop the build if a file the board needs to boot and to be reached is missing.

@@ -338,6 +338,7 @@ kept, so it can be used in scripts.
 | `oraspi-llm compact` | Show what `oraspi-compact` did to the memory. `now` starts a round, `undo` puts back the facts of before the last round. |
 | `oraspi-llm eval` | Print how often the memory finds the right fact for a question. `make` writes the questions first (needs `share on`). |
 | `/etc/init.d/oraspi-llm restart` | Restart the model server and the assistant. `stop` frees their RAM. |
+| `tailscale status` | Show the devices that reach the board from other networks, once Tailscale is [set up](#reach-it-from-other-networks). |
 | `wpa_cli status` | Show the Wi-Fi connection. |
 | `ip addr` | Show the IP addresses. |
 | `netstat -ltnup` | Show the open ports. |
@@ -879,6 +880,45 @@ close that: see [The lock and your mail](#the-lock-and-your-mail). Do not
 forward the ports to the internet. If a device does not find `oraspi.local`, use the
 address in brackets.
 
+### Reach it from other networks
+
+[Tailscale](https://tailscale.com) connects your own devices to the board from
+anywhere, with no open port on the router. It is free for personal use and needs
+an account. It is not part of the image: you put it in `/data/tailscale`, where
+it stays through updates, and the board starts it from then on.
+
+First limit what your devices can reach. In the Tailscale admin console, under
+**Access controls**, put this in place of the default rule:
+
+```json
+{
+  "grants": [
+    {"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["tcp:22", "tcp:443"]}
+  ]
+}
+```
+
+Then, on the board (`./oraspi ssh`):
+
+```sh
+v=tailscale_1.106.6_arm64
+mkdir -p /data/tailscale && cd /data/tailscale
+curl -fO https://pkgs.tailscale.com/stable/$v.tgz
+echo "$(curl -f https://pkgs.tailscale.com/stable/$v.tgz.sha256)  $v.tgz" | sha256sum -c &&
+    tar xzf $v.tgz && mv $v/tailscale $v/tailscaled . && rm -r $v $v.tgz
+/etc/init.d/oraspi-tailscale start
+tailscale up --hostname=oraspi --accept-dns=false --netfilter-mode=off
+```
+
+Open the link it prints and log in. `--netfilter-mode=off` is needed because the
+kernel of the board has no firewall. Turn off key expiry for the board in the
+admin console, or it asks for a new login after some months.
+
+`tailscale ip -4` prints the address. Use it with `ssh root@ADDRESS`, or with
+`https://ADDRESS` after `oraspi-llm lan on`. Type the `https://`: plain HTTP
+leads to `oraspi.local`, a name that works only at home. The chat page asks for
+the passphrase as it does on the local network, so set the lock first.
+
 ### The lock and your mail
 
 **The lock.** Under **Lock** in the panel you set a passphrase. From then on a
@@ -1012,6 +1052,8 @@ small C program that sets the `tryboot` flag. No other package is installed.
   tunnel. Only `oraspi-llm lan on` opens the assistant to the local network:
   HTTPS on port 443, with a passphrase once you set the lock, a redirect on port 80, and multicast DNS on
   UDP port 5353.
+- Tailscale does not run until you install it. Then your own devices reach the
+  board from other networks, on the ports that your access rules allow.
 - The memory of the assistant and the learned files stay on the board, in a
   directory that only its user can read. Until you set the lock, everyone on the
   local network can read and change them through the chat page after
@@ -1069,7 +1111,8 @@ layers/meta-oraspi/       this project's Yocto layer
   recipes-core/oraspi-ota/    update tool on the board (oraspi-ota)
   recipes-support/llama-cpp/  llama-server, pinned, with one patch
   recipes-support/oraspi-llm/ model tool (oraspi-llm), assistant (oraspi-brain), web search (oraspi-osint), memory care (oraspi-compact), /data
-  recipes-connectivity/       oraspi-config (Wi-Fi, SSH key), oraspi-network
+  recipes-connectivity/       oraspi-config (Wi-Fi, SSH key), oraspi-network,
+                              oraspi-tailscale
   recipes-*/ (*.bbappend)     changes to busybox, the boot scripts, dropbear,
                               wpa_supplicant, curl, config.txt, fstab and the
                               kernel
