@@ -9,6 +9,9 @@ SRC_URI += "file://netstat.cfg"
 # ifconfig, route, arp, arping: to look at the network by hand.
 SRC_URI += "file://net-tools.cfg"
 
+# login: accept the root password on the serial console.
+SRC_URI += "file://login-sha.cfg"
+
 # mdev: no automount. The stock rule mounts every SD card partition again,
 # the root partition included, and mounts the boot partition read-write.
 # The touchscreen helper is not needed and usb.sh does not exist.
