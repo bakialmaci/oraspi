@@ -1,8 +1,9 @@
 #!/bin/sh
 # oraspi command line for Linux, macOS and WSL: the whole tool is this one
-# file. On Windows, oraspi.cmd runs it with the sh of Git for Windows. "build" runs in the build container and asks
-# for the settings when .env does not have them. "ssh", "dev", "ota" and
-# "board" talk to the running board and find it on the local network.
+# file. On Windows, oraspi.cmd runs it with the sh of Git for Windows. "menu"
+# holds every setting of the image and saves them in .env. "build" runs in the
+# build container and opens the menu when settings are missing. "ssh", "dev",
+# "ota" and "board" talk to the running board and find it on the local network.
 # Run "./oraspi help" for the list of commands.
 set -e
 cd "$(dirname "$0")"
@@ -47,8 +48,7 @@ container() {
     fi
     tty=
     if [ -t 0 ] && [ -t 1 ]; then tty=-it; fi
-    docker run --rm $tty --init -e ORASPI_DEFAULT_SSID -e ORASPI_DEFAULT_KEY \
-        -v "$src:/src" -v $VOLUME:/work $IMAGE "$@"
+    docker run --rm $tty --init -v "$src:/src" -v $VOLUME:/work $IMAGE "$@"
 }
 
 env_ready() {
@@ -57,27 +57,521 @@ env_ready() {
     done
 }
 
-# Ask for the settings. The SSH key of this computer and the Wi-Fi network it
-# is on are offered, so there is little to type.
-configure() {
-    [ -t 0 ] || die "The settings are not complete. Run ./oraspi build in a terminal."
-    key=
+# ---- The settings menu ----
+
+# What the image can turn on, with the cost of each (read by the build too).
+FEATURES=layers/meta-oraspi/recipes-connectivity/oraspi-config/files/oraspi-features.conf
+# The 40 header positions: a GPIO number or a power pin.
+HEADER="3V3 5V 2 5V 3 GND 4 14 GND 15 17 18 27 GND 22 23 3V3 24 10 GND 9 25 11 8 GND 7 0 1 5 GND 6 12 13 GND 19 16 26 20 GND 21"
+
+env_get() {
+    sed -n "s/^$1=//p" .env 2> /dev/null | tail -n 1
+}
+
+# A field of a line of the feature table. $1: name, $2: field number.
+feature_field() {
+    awk -F'|' -v n="$1" -v f="$2" '$1 == n { print $f }' $FEATURES
+}
+
+# The SSH key of this computer. Makes one when there is none.
+default_key() {
     for f in "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/id_ecdsa.pub" "$HOME/.ssh/id_rsa.pub"; do
         if [ -f "$f" ]; then
-            key=$(cat "$f")
-            break
+            cat "$f"
+            return
         fi
     done
-    if [ -z "$key" ] && command -v ssh-keygen > /dev/null; then
-        echo "This computer has no SSH key. Making one: $HOME/.ssh/id_ed25519"
+    if command -v ssh-keygen > /dev/null; then
         mkdir -p "$HOME/.ssh"
         ssh-keygen -q -t ed25519 -N '' -f "$HOME/.ssh/id_ed25519"
-        key=$(cat "$HOME/.ssh/id_ed25519.pub")
+        cat "$HOME/.ssh/id_ed25519.pub"
     fi
-    ORASPI_DEFAULT_KEY=$key
-    ORASPI_DEFAULT_SSID=$(nmcli -t -f active,ssid dev wifi 2> /dev/null | sed -n 's/^yes://p' | head -n 1)
-    export ORASPI_DEFAULT_KEY ORASPI_DEFAULT_SSID
-    container configure
+}
+
+# The settings from .env. What is missing comes from this computer (its SSH
+# key and the Wi-Fi network it is on) and from the feature table.
+menu_load() {
+    m_ssid=$(env_get ORASPI_WIFI_SSID)
+    m_psk=$(env_get ORASPI_WIFI_PSK)
+    m_country=$(env_get ORASPI_WIFI_COUNTRY)
+    m_key=$(env_get ORASPI_SSH_AUTHORIZED_KEY)
+    m_password=$(env_get ORASPI_ROOT_PASSWORD)
+    m_ssh=$(env_get ORASPI_SSH)
+    if [ -z "$m_ssid" ]; then m_ssid=$(nmcli -t -f active,ssid dev wifi 2> /dev/null | sed -n 's/^yes://p' | head -n 1); fi
+    if [ -z "$m_country" ]; then m_country=NL; fi
+    if [ -z "$m_key" ]; then m_key=$(default_key); fi
+    if [ "$m_ssh" != off ]; then m_ssh=on; fi
+
+    p=0
+    while [ $p -le 27 ]; do
+        eval "pin_$p=gpio"
+        p=$((p + 1))
+    done
+    if grep -q '^ORASPI_PINS=' .env 2> /dev/null; then
+        pins=$(env_get ORASPI_PINS)
+    else
+        pins=$(feature_field pins 3)
+    fi
+    for item in $pins; do
+        v=${item#*=}
+        case "$item" in
+        [0-9]=* | [12][0-9]=*) eval "pin_${item%%=*}=\$v" ;;
+        esac
+    done
+
+    m_feats=$(awk -F'|' '$2 == "on" || $2 == "off" { print $1 }' $FEATURES)
+    if grep -q '^ORASPI_FEATURES=' .env 2> /dev/null; then
+        on=" $(env_get ORASPI_FEATURES) "
+    else
+        on=" $(awk -F'|' '$2 == "on" { printf "%s ", $1 }' $FEATURES)"
+    fi
+    for f in $m_feats; do
+        case "$on" in
+        *" $f "*) eval "feat_$f=on" ;;
+        *) eval "feat_$f=off" ;;
+        esac
+    done
+    m_rows="ssid psk country ssh key password pins $m_feats"
+}
+
+# Empty when the settings can be saved, or what is wrong with them.
+menu_problem() {
+    if [ -z "$m_ssid" ]; then
+        echo "The Wi-Fi name is empty."
+    elif [ ${#m_psk} -lt 8 ] || [ ${#m_psk} -gt 63 ]; then
+        echo "The Wi-Fi password must be 8 to 63 characters."
+    else
+        case "$m_country" in
+        [A-Za-z][A-Za-z]) ;;
+        *)
+            echo "The country code must be two letters."
+            return
+            ;;
+        esac
+        case "$m_key" in
+        "ssh-ed25519 "* | "ssh-rsa "* | "ecdsa-sha2-"*) ;;
+        *)
+            echo "The SSH key is not a public key line."
+            return
+            ;;
+        esac
+        case "$m_password" in
+        '' | ????????*) ;;
+        *) echo "The root password must be 8 characters or more." ;;
+        esac
+        case "$m_password" in
+        *:*) echo "The root password must not have a ':'." ;;
+        esac
+    fi
+}
+
+# Other lines of .env stay as they are.
+menu_save() {
+    pins=
+    p=0
+    while [ $p -le 27 ]; do
+        eval "v=\$pin_$p"
+        if [ "$v" != gpio ]; then pins="$pins$p=$v "; fi
+        p=$((p + 1))
+    done
+    feats=
+    for f in $m_feats; do
+        eval "v=\$feat_$f"
+        if [ "$v" = on ]; then feats="$feats$f "; fi
+    done
+    (
+        umask 077
+        {
+            grep -v -E '^ORASPI_(WIFI_SSID|WIFI_PSK|WIFI_COUNTRY|SSH_AUTHORIZED_KEY|ROOT_PASSWORD|SSH|PINS|FEATURES)=' .env 2> /dev/null || true
+            printf '%s\n' "ORASPI_WIFI_SSID=$m_ssid" "ORASPI_WIFI_PSK=$m_psk" "ORASPI_WIFI_COUNTRY=$m_country" \
+                "ORASPI_SSH_AUTHORIZED_KEY=$m_key" "ORASPI_ROOT_PASSWORD=$m_password" "ORASPI_SSH=$m_ssh" \
+                "ORASPI_PINS=${pins% }" "ORASPI_FEATURES=${feats% }"
+        } > .env.new
+        mv .env.new .env
+    )
+}
+
+# One key in k: up, down, left, right, enter, space, or the character.
+menu_key() {
+    k=$(dd bs=1 count=1 2> /dev/null < /dev/tty)
+    if [ "$k" = "$m_esc" ]; then
+        k=$(dd bs=1 count=2 2> /dev/null < /dev/tty)
+        case "$k" in
+        '[A') k=up ;;
+        '[B') k=down ;;
+        '[C') k=right ;;
+        '[D') k=left ;;
+        *) k=esc ;;
+        esac
+        return
+    fi
+    case "$k" in
+    '') k=enter ;;
+    ' ') k=space ;;
+    esac
+}
+
+# Ask for a line of text in answer. $2 = hidden: what is typed is not shown.
+menu_ask() {
+    stty "$m_tty" < /dev/tty
+    printf '\n%s' "$1" > /dev/tty
+    if [ -n "${2:-}" ]; then stty -echo < /dev/tty; fi
+    IFS= read -r answer < /dev/tty || answer=
+    stty -icanon -echo min 1 time 0 < /dev/tty
+}
+
+# name, value and hint of a row of the main screen.
+menu_row() {
+    case "$1" in
+    ssid)
+        name="Wi-Fi name"
+        value=$m_ssid
+        hint="The 2.4 GHz network the board joins."
+        ;;
+    psk)
+        name="Wi-Fi password"
+        value="not set"
+        if [ -n "$m_psk" ]; then value=set; fi
+        hint="8 to 63 characters. It is never shown, and only its hash goes into the image."
+        ;;
+    country)
+        name="Wi-Fi country"
+        value=$m_country
+        hint="Two letters. It sets the channels and the power the board may use."
+        ;;
+    ssh)
+        name="SSH"
+        value=$m_ssh
+        hint="Off: the board is reached on the serial console only. ota, ssh and dev do not work then."
+        ;;
+    key)
+        name="SSH key"
+        # The kind and the comment of the key line, not the key.
+        # shellcheck disable=SC2086
+        set -- $m_key
+        value="${1:-not set} ${3:-}"
+        hint="The public key that may log in as root. The default is the key of this computer."
+        ;;
+    password)
+        name="Root password"
+        value="not set"
+        if [ -n "$m_password" ]; then value=set; fi
+        hint="For the serial console, and SSH accepts it too. Not set: SSH takes the key only."
+        ;;
+    pins)
+        name="Pins"
+        value=
+        if [ "$pin_2" = i2c ]; then value="$value I2C"; fi
+        if [ "$pin_10" = spi ]; then value="$value SPI"; fi
+        case "$pin_14" in
+        console | uart) value="$value $pin_14" ;;
+        esac
+        p=0
+        n=0
+        while [ $p -le 27 ]; do
+            eval "v=\$pin_$p"
+            case "$v" in
+            w1) value="$value 1-Wire" ;;
+            up | down | low | high) n=$((n + 1)) ;;
+            esac
+            p=$((p + 1))
+        done
+        if [ $n -gt 0 ]; then value="$value, $n set at power-on"; fi
+        value=${value# }
+        hint="Enter opens the header: I2C, SPI, serial port, 1-Wire, and the state of each pin at power-on."
+        ;;
+    *)
+        name=$1
+        eval "value=\$feat_$1"
+        hint=
+        ;;
+    esac
+}
+
+menu_change() {
+    case "$1" in
+    ssid)
+        menu_ask "Wi-Fi name: "
+        if [ -n "$answer" ]; then m_ssid=$answer; fi
+        ;;
+    psk)
+        menu_ask "Wi-Fi password (not shown): " hidden
+        if [ -n "$answer" ]; then m_psk=$answer; fi
+        ;;
+    country)
+        menu_ask "Country code, two letters: "
+        if [ -n "$answer" ]; then m_country=$(echo "$answer" | tr '[:lower:]' '[:upper:]'); fi
+        ;;
+    ssh)
+        if [ "$m_ssh" = on ]; then m_ssh=off; else m_ssh=on; fi
+        ;;
+    key)
+        menu_ask "Public key line (empty: the key of this computer): "
+        if [ -n "$answer" ]; then m_key=$answer; else m_key=$(default_key); fi
+        ;;
+    password)
+        menu_ask "Root password (not shown, empty for none): " hidden
+        m_password=$answer
+        ;;
+    pins)
+        menu_pins
+        ;;
+    *)
+        eval "v=\$feat_$1"
+        if [ "$v" = on ]; then v=off; else v=on; fi
+        eval "feat_$1=$v"
+        ;;
+    esac
+}
+
+# The main screen. Returns 0 after a save, 1 when left without one.
+menu_main() {
+    sel=1
+    if [ -n "$m_ssid" ] && [ -z "$m_psk" ]; then sel=2; fi
+    note=
+    while :; do
+        {
+            printf '\033[H\033[J'
+            echo "oraspi settings.  Arrow keys: move.  Enter: change.  s: save and leave.  q: leave, no save."
+            echo
+            i=0
+            for row in $m_rows; do
+                i=$((i + 1))
+                menu_row $row
+                mark=' '
+                if [ $i -eq $sel ]; then
+                    mark='>'
+                    cur=$row
+                    cur_hint=$hint
+                fi
+                printf '%s %-16s %s\n' "$mark" "$name" "$value"
+            done
+            echo
+            if [ -z "$cur_hint" ]; then cur_hint="$(feature_field $cur 3). Cost when on: $(feature_field $cur 4)."; fi
+            echo "$cur_hint"
+            if [ -n "$note" ]; then echo "$note"; fi
+        } > /dev/tty
+        count=$i
+        note=
+        menu_key
+        case "$k" in
+        up | k) if [ $sel -gt 1 ]; then sel=$((sel - 1)); fi ;;
+        down | j) if [ $sel -lt $count ]; then sel=$((sel + 1)); fi ;;
+        enter | space | right) menu_change $cur ;;
+        s)
+            note=$(menu_problem)
+            if [ -z "$note" ]; then
+                menu_save
+                return 0
+            fi
+            ;;
+        q) return 1 ;;
+        esac
+    done
+}
+
+# ---- The pin screen ----
+
+# The functions a pin can have, in opts.
+pin_options() {
+    case "$1" in
+    2 | 3) opts="i2c gpio up down low high" ;;
+    14 | 15) opts="console uart gpio up down low high" ;;
+    7 | 8 | 9 | 10 | 11) opts="spi gpio up down low high w1" ;;
+    0 | 1) opts="gpio up down low high" ;;
+    *) opts="gpio up down low high w1" ;;
+    esac
+}
+
+# Give a pin a function. The pins of one bus go together, and there is one
+# 1-Wire pin.
+pin_set() {
+    eval "old=\$pin_$1"
+    eval "pin_$1=$2"
+    case "$1" in
+    2 | 3)
+        if [ "$2" = i2c ]; then
+            pin_2=i2c pin_3=i2c
+        elif [ "$old" = i2c ]; then
+            if [ "$pin_2" = i2c ]; then pin_2=gpio; fi
+            if [ "$pin_3" = i2c ]; then pin_3=gpio; fi
+        fi
+        ;;
+    14 | 15)
+        case "$2" in
+        console | uart) pin_14=$2 pin_15=$2 ;;
+        *)
+            case "$pin_14" in console | uart) pin_14=gpio ;; esac
+            case "$pin_15" in console | uart) pin_15=gpio ;; esac
+            ;;
+        esac
+        ;;
+    9 | 10 | 11)
+        if [ "$2" = spi ]; then
+            pin_9=spi pin_10=spi pin_11=spi
+        elif [ "$old" = spi ]; then
+            for p in 7 8 9 10 11; do
+                eval "if [ \"\$pin_$p\" = spi ]; then pin_$p=gpio; fi"
+            done
+        fi
+        ;;
+    7 | 8)
+        if [ "$2" = spi ]; then pin_9=spi pin_10=spi pin_11=spi; fi
+        ;;
+    esac
+    if [ "$2" = w1 ]; then
+        p=0
+        while [ $p -le 27 ]; do
+            if [ $p -ne "$1" ]; then eval "if [ \"\$pin_$p\" = w1 ]; then pin_$p=gpio; fi"; fi
+            p=$((p + 1))
+        done
+    fi
+}
+
+# What a pin does, in label. $1: GPIO number, $2: its function.
+pin_label() {
+    case "$2:$1" in
+    i2c:2) label="I2C SDA" ;;
+    i2c:3) label="I2C SCL" ;;
+    spi:10) label="SPI MOSI" ;;
+    spi:9) label="SPI MISO" ;;
+    spi:11) label="SPI SCLK" ;;
+    spi:8) label="SPI CE0" ;;
+    spi:7) label="SPI CE1" ;;
+    console:14) label="console TX" ;;
+    console:15) label="console RX" ;;
+    uart:14) label="UART TX" ;;
+    uart:15) label="UART RX" ;;
+    w1:*) label="1-Wire" ;;
+    up:*) label="in, pull-up" ;;
+    down:*) label="in, pull-down" ;;
+    low:*) label="out, low" ;;
+    high:*) label="out, high" ;;
+    gpio:12 | gpio:13 | gpio:18 | gpio:19) label="free, PWM" ;;
+    *) label="free" ;;
+    esac
+}
+
+# A header position: its function in cell, its GPIO name in gpio.
+menu_cell() {
+    gpio=
+    case "$1" in
+    3V3) cell="3.3 V" ;;
+    5V) cell="5 V" ;;
+    GND) cell="ground" ;;
+    *)
+        eval "v=\$pin_$1"
+        pin_label "$1" "$v"
+        cell=$label
+        gpio=GPIO$1
+        ;;
+    esac
+}
+
+menu_pin_hint() {
+    case "$1" in
+    3V3 | 5V | GND)
+        echo "A power pin."
+        return
+        ;;
+    esac
+    eval "v=\$pin_$1"
+    case "$v" in
+    gpio)
+        echo "GPIO$1 is free: an input until your program uses it."
+        case "$1" in
+        12 | 13 | 18 | 19) echo "Hardware PWM works on this pin (pz.PWM), with no setting here." ;;
+        esac
+        ;;
+    up | down | low | high)
+        echo "GPIO$1 gets this state from the firmware about one second after power-on, before Linux starts."
+        ;;
+    *)
+        echo "$(feature_field $v 3). Cost when on: $(feature_field $v 4)."
+        ;;
+    esac
+}
+
+menu_pins() {
+    prow=1
+    pcol=0
+    while :; do
+        # shellcheck disable=SC2086
+        set -- $HEADER
+        eval "tok=\${$((prow * 2 - 1 + pcol))}"
+        {
+            printf '\033[H\033[J'
+            echo "Header pins.  Arrow keys: move.  Space or Enter: next function.  b: back."
+            r=1
+            while [ $r -le 20 ]; do
+                eval "lt=\${$((r * 2 - 1))} rt=\${$((r * 2))}"
+                menu_cell "$lt"
+                ltext=$cell
+                lgpio=$gpio
+                menu_cell "$rt"
+                l0='' l1='' r0='' r1=''
+                if [ $r -eq $prow ]; then
+                    if [ $pcol -eq 0 ]; then l0=$m_rev l1=$m_off; else r0=$m_rev r1=$m_off; fi
+                fi
+                printf '%s%14s  %-6s%s %2d | %-2d %s%-6s  %-14s%s\n' "$l0" "$ltext" "$lgpio" "$l1" $((r * 2 - 1)) $((r * 2)) \
+                    "$r0" "$gpio" "$cell" "$r1"
+                r=$((r + 1))
+            done
+            menu_pin_hint "$tok"
+        } > /dev/tty
+        menu_key
+        case "$k" in
+        up | k) if [ $prow -gt 1 ]; then prow=$((prow - 1)); fi ;;
+        down | j) if [ $prow -lt 20 ]; then prow=$((prow + 1)); fi ;;
+        left | h) pcol=0 ;;
+        right | l) pcol=1 ;;
+        enter | space)
+            case "$tok" in
+            3V3 | 5V | GND) ;;
+            *)
+                pin_options "$tok"
+                eval "v=\$pin_$tok"
+                next=
+                first=
+                take=
+                for o in $opts; do
+                    if [ -z "$first" ]; then first=$o; fi
+                    if [ -n "$take" ]; then
+                        next=$o
+                        break
+                    fi
+                    if [ "$o" = "$v" ]; then take=1; fi
+                done
+                if [ -z "$next" ]; then next=$first; fi
+                pin_set "$tok" "$next"
+                ;;
+            esac
+            ;;
+        b | q | esc) return 0 ;;
+        esac
+    done
+}
+
+# Every setting of the image in one place. Returns 1 when nothing was saved.
+menu() {
+    [ -t 0 ] || die "The settings menu needs a terminal. Run: ./oraspi menu"
+    menu_load
+    m_esc=$(printf '\033')
+    m_rev=$(printf '\033[7m')
+    m_off=$(printf '\033[0m')
+    m_tty=$(stty -g < /dev/tty)
+    trap 'stty "$m_tty" < /dev/tty' EXIT
+    stty -icanon -echo min 1 time 0 < /dev/tty
+    saved=
+    if menu_main; then saved=1; fi
+    stty "$m_tty" < /dev/tty
+    trap - EXIT
+    printf '\033[H\033[J' > /dev/tty
+    if [ -z "$saved" ]; then
+        echo "Nothing was saved."
+        return 1
+    fi
+    echo "Saved the settings in .env."
 }
 
 inputs_sum() {
@@ -92,8 +586,10 @@ built() {
 # One build at a time: two would work in the same build folder.
 LOCK=out/.oraspi-build.lock
 build() {
-    env_ready || configure
-    env_ready || die "The settings are not complete."
+    if ! env_ready; then
+        echo "The settings are not complete."
+        menu || die "The settings are not complete. Run: ./oraspi menu"
+    fi
     mkdir -p out
     if ! mkdir $LOCK 2> /dev/null; then
         if kill -0 "$(cat $LOCK/pid 2> /dev/null)" 2> /dev/null; then die "A build is running already."; fi
@@ -432,8 +928,8 @@ build)
         build
     fi
     ;;
-configure)
-    configure
+menu | configure)
+    if menu; then echo "Send them to the board: ./oraspi ota"; fi
     ;;
 ota)
     shift

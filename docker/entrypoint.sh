@@ -25,8 +25,11 @@ usage() {
     cat << 'EOF'
 Usage: oraspi <command>
 
-  build       Build the image and the update file in out/. Asks for the
-              Wi-Fi and SSH settings the first time and saves them in .env.
+  menu        Every setting of the image in one place: Wi-Fi, SSH, the root
+              password, the function of each header pin, and the features
+              (Bluetooth, USB) with what each costs. Saved in .env.
+  build       Build the image and the update file in out/. Opens the menu the
+              first time.
   flash       Write the image to an SD card in this computer, for a new card.
               Asks which card if there are several, and asks before erasing.
   ota         Send the build to the board. Builds first if something changed.
@@ -34,7 +37,6 @@ Usage: oraspi <command>
   ssh         Log in to the board
   dev         Open the development environment on the board (gcc, python3)
   board       Search the local network for the board again
-  configure   Ask for the settings again
   format      Make the project folder as it is on GitHub again: removes .env,
               the builds and every local change. Asks first. With --all it
               also removes the build container and its data.
@@ -57,7 +59,7 @@ check_env() {
     [ -f "$ENV_FILE" ] || die "No .env file. Run: oraspi build"
     local key
     for key in ORASPI_WIFI_SSID ORASPI_WIFI_PSK ORASPI_SSH_AUTHORIZED_KEY; do
-        grep -q "^$key=." "$ENV_FILE" || die "$key is not set in .env. Run: oraspi configure"
+        grep -q "^$key=." "$ENV_FILE" || die "$key is not set in .env. Run: oraspi menu"
     done
 }
 
@@ -99,51 +101,6 @@ enter_build_env() {
     set -u
 }
 
-cmd_configure() {
-    [ -t 0 ] || die "configure needs an interactive terminal."
-    local answer ssid psk country key password
-    if [ -f "$ENV_FILE" ]; then
-        read -rp ".env already exists. Replace it? [y/N] " answer
-        [[ $answer == [yY] ]] || exit 0
-    fi
-
-    # The defaults come from the computer (see the oraspi script).
-    local default_ssid=${ORASPI_DEFAULT_SSID:-}
-    IFS= read -rp "Wi-Fi name (SSID, 2.4 GHz)${default_ssid:+ [$default_ssid]}: " ssid
-    ssid=${ssid:-$default_ssid}
-    [ -n "$ssid" ] || die "The SSID is empty."
-
-    IFS= read -rsp "Wi-Fi passphrase (hidden): " psk
-    echo
-    [ ${#psk} -ge 8 ] && [ ${#psk} -le 63 ] || die "The passphrase must be 8 to 63 characters."
-
-    read -rp "Wi-Fi country code [NL]: " country
-    country=${country:-NL}
-    [[ $country =~ ^[A-Za-z]{2}$ ]] || die "The country code must be two letters."
-
-    key=${ORASPI_DEFAULT_KEY:-}
-    if [ -n "$key" ]; then
-        echo "SSH key: the key of this computer may log in as root."
-    else
-        echo "Paste the SSH public key that may log in as root (one line, for example"
-        echo "the content of ~/.ssh/id_ed25519.pub):"
-        IFS= read -r key
-    fi
-    [[ $key =~ ^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa)\  ]] ||
-        die "That is not an SSH public key line."
-
-    IFS= read -rsp "Password of root for SSH (hidden, empty for key-only login): " password
-    echo
-    [ -z "$password" ] || [ ${#password} -ge 8 ] || die "The password must be 8 characters or more."
-
-    (
-        umask 077
-        printf 'ORASPI_WIFI_SSID=%s\nORASPI_WIFI_PSK=%s\nORASPI_WIFI_COUNTRY=%s\nORASPI_SSH_AUTHORIZED_KEY=%s\nORASPI_ROOT_PASSWORD=%s\n' \
-            "$ssid" "$psk" "${country^^}" "$key" "$password" > "$ENV_FILE"
-    )
-    echo "Saved .env."
-}
-
 cmd_build() {
     check_env
     enter_build_env
@@ -177,7 +134,6 @@ cmd_clean() {
 }
 
 case "${1:-help}" in
-configure) check_mounts; cmd_configure ;;
 build) check_mounts; cmd_build ;;
 shell) check_mounts; cmd_shell ;;
 clean) check_mounts; cmd_clean ;;

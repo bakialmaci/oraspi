@@ -6,7 +6,8 @@ SRC_URI += "file://no-module-compress.cfg"
 
 # Speed: full clock all the time, a kernel packed with LZ4, which this single
 # ARMv6 core unpacks several times faster than gzip, and no tracing and no
-# USB host driver, which together take 2.7 s of the kernel start.
+# built-in USB driver, which together take 2.7 s of the kernel start. The usb
+# feature loads the dwc2 USB driver as a module, after SSH is up.
 SRC_URI += "file://fast.cfg"
 DEPENDS += "lz4-native"
 
@@ -22,7 +23,19 @@ SRC_URI += "file://0002-wifi-brcmfmac-do-not-log-refused-action-frames-as-errors
 # has more than a thousand: compiling and packaging them took 13 of the 17
 # minutes of a kernel build, and none of them could be loaded on the board.
 # What is built into the kernel does not change.
-ORASPI_KERNEL_MODULES = "CFG80211 BRCMFMAC BRCMUTIL RFKILL IPV6"
+#
+# The drivers of every feature in conf/oraspi-features.conf are built, so
+# turning a feature on or off does not build the kernel again. A module that
+# is not loaded costs no memory and no boot time.
+ORASPI_KERNEL_MODULES = " \
+    CFG80211 BRCMFMAC BRCMUTIL RFKILL IPV6 TUN \
+    I2C_BCM2835 I2C_CHARDEV \
+    SPI_BCM2835 SPI_SPIDEV \
+    W1 W1_MASTER_GPIO W1_SLAVE_THERM \
+    BT BT_HCIUART BT_RFCOMM BT_BNEP BT_HIDP UHID \
+    USB_DWC2 USB_G_SERIAL \
+    USB_ACM USB_SERIAL USB_SERIAL_FTDI_SIO USB_SERIAL_CP210X USB_SERIAL_CH341 USB_SERIAL_PL2303 \
+"
 do_kernel_configme:append() {
     keep=$(echo ${ORASPI_KERNEL_MODULES} | sed 's/ /|/g')
     sed -i -E "/^CONFIG_($keep)=m\$/b; s/^(CONFIG_[A-Za-z0-9_]+)=m\$/# \1 is not set/" ${B}/.config

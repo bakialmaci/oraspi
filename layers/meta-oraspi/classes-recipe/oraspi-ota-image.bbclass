@@ -54,6 +54,7 @@ IMAGE_CMD:ota () {
     dir=${ORASPI_OTA_DIR}
     deploy=${DEPLOY_DIR_IMAGE}
     bootfiles=$deploy/${BOOTFILES_DIR_NAME}
+    firmware=$bootfiles
     rm -rf $dir
     mkdir -p $dir/bootfs/slot-a/overlays $dir/bundle/boot/overlays
     slot=$dir/bootfs/slot-a
@@ -62,6 +63,18 @@ IMAGE_CMD:ota () {
     cp ${IMGDEPLOYDIR}/${IMAGE_NAME}.ext4 $dir/rootfs.ext4
     size=$(stat -c %s $dir/rootfs.ext4)
     [ "$(expr $size % 1048576)" = 0 ] || bbfatal "rootfs.ext4 is not a whole number of MiB"
+
+    # config.txt and cmdline.txt: the ones of the board, and what the settings
+    # in .env add (pins and features, from oraspi-config). Without the
+    # console function on the serial pins, the kernel does not write there.
+    cat $bootfiles/config.txt ${IMAGE_ROOTFS}${datadir}/oraspi/config.txt > $dir/config.txt
+    cp $bootfiles/cmdline.txt $dir/cmdline.txt
+    . ${IMAGE_ROOTFS}${sysconfdir}/oraspi-features.conf
+    case " $FEATURES " in
+    *" console "*) ;;
+    *) sed -i 's/console=serial0,115200 //' $dir/cmdline.txt ;;
+    esac
+    bootfiles=$dir
 
     # The board sets root= and os_prefix for the slot it writes. The lines it
     # adds are the same as here (oraspi-ota, slot_config and slot_cmdline).
@@ -75,11 +88,15 @@ IMAGE_CMD:ota () {
     for f in ${ORASPI_OTA_DTBS}; do
         install -m 0644 $deploy/$(basename $f) $slot/$f
     done
+    # The firmware reads overlays from the slot only when this file is there.
+    # Without it, it looks in /boot/overlays and no overlay loads.
+    echo "Device tree overlays of this slot." > $slot/overlays/README
+    files="${SDIMG_KERNELIMAGE} ${ORASPI_OTA_DTBS} overlays/README"
     install -m 0644 $bootfiles/cmdline.txt $slot/cmdline.txt
     { cat $bootfiles/config.txt; printf '\n[all]\nos_prefix=slot-a/\n'; } > $slot/config.txt
     cp $slot/config.txt $dir/bootfs/config.txt
     for f in ${ORASPI_OTA_FIRMWARE}; do
-        install -m 0644 $bootfiles/$f $dir/bootfs/$f
+        install -m 0644 $firmware/$f $dir/bootfs/$f
     done
 
     b=$dir/bundle
@@ -90,11 +107,11 @@ IMAGE_CMD:ota () {
         oraspi_ota_entry rootfs $dir/rootfs.ext4 rootfs.ext4
         oraspi_ota_entry config $bootfiles/config.txt config.txt
         oraspi_ota_entry cmdline $bootfiles/cmdline.txt cmdline.txt
-        for f in ${SDIMG_KERNELIMAGE} ${ORASPI_OTA_DTBS}; do
+        for f in $files; do
             oraspi_ota_entry boot $slot/$f $f
         done
         for f in ${ORASPI_OTA_FIRMWARE}; do
-            oraspi_ota_entry firmware $bootfiles/$f $f
+            oraspi_ota_entry firmware $firmware/$f $f
         done
     } > $b/manifest
     cp $b/manifest $slot/manifest
@@ -102,7 +119,7 @@ IMAGE_CMD:ota () {
     gzip -9 -n -c $dir/rootfs.ext4 > $b/rootfs.ext4.gz
     gzip -9 -n -c $bootfiles/config.txt > $b/config.txt.gz
     gzip -9 -n -c $bootfiles/cmdline.txt > $b/cmdline.txt.gz
-    for f in ${SDIMG_KERNELIMAGE} ${ORASPI_OTA_DTBS}; do
+    for f in $files; do
         gzip -9 -n -c $slot/$f > $b/boot/$f.gz
     done
     tar --sort=name --format=ustar --owner=0 --group=0 --numeric-owner \

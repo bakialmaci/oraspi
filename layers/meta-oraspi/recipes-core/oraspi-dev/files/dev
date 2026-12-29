@@ -1,8 +1,8 @@
 #!/bin/sh
 # dev: the development environment of the board (gcc, g++, make, python3, pip,
-# git, apk). It is an Alpine Linux system in /data/alpine, on partition 4 of
-# the card, so updates of the main system keep it. /etc/oraspi-dev.conf lists
-# its packages.
+# git, apk, and the pizero library for the pins and buses). It is an Alpine
+# Linux system in /data/alpine, on partition 4 of the card, so updates of the
+# main system keep it. /etc/oraspi-dev.conf lists its packages.
 #
 #   dev              open a shell in /work, with the Python environment active
 #   dev CMD [ARG]    run one command in /work, for example: dev gcc a.c
@@ -12,12 +12,25 @@
 #   dev reset        make the environment again. Files in /work are kept,
 #                    but not /work/env.
 #
+# Services: programs that start at every boot and are started again when
+# they stop. They run in /work like "dev CMD".
+#
+#   dev service                    list the services
+#   dev service add NAME CMD       save a service and start it
+#   dev service remove NAME
+#   dev service start|stop|restart NAME
+#   dev service log NAME [-f]      show its output (-f: follow it)
+#
 # /work in the environment is /data/work on the main system.
 
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 CONF=/etc/oraspi-dev.conf
+# The features of the image, with the packages they need (oraspi-config).
+FEATURES_CONF=/etc/oraspi-features.conf
+# Sources of the pizero library.
+PIZERO=/usr/share/pizero
 PART=/dev/mmcblk0p4
 DATA=/data
 R=$DATA/alpine
@@ -25,8 +38,13 @@ WORK=$DATA/work
 # Holds the checksum of the settings the environment was made with.
 STAMP=$R/.oraspi-dev
 LOCK=/run/oraspi-dev.lock
+# One folder for each service: cmd (the command) and log.
+SVC=$DATA/services
+# The process numbers of the running services.
+RUN=/run/oraspi-services
 
 . $CONF
+. $FEATURES_CONF
 
 die() {
     echo "dev: $*" >&2
@@ -38,7 +56,7 @@ mounted() {
 }
 
 conf_sum() {
-    sha256sum < $CONF | cut -d' ' -f1
+    { cat $CONF $FEATURES_CONF && find $PIZERO -type f | sort | xargs cat; } | sha256sum | cut -d' ' -f1
 }
 
 ready() {
@@ -123,12 +141,23 @@ setup() {
     env_vars
     echo "Installing the packages. The first time takes several minutes."
     # shellcheck disable=SC2086 # the settings hold lists of names
-    chroot $R apk add -q --no-cache $APK_PACKAGES
+    chroot $R apk add -q --no-cache $APK_PACKAGES $APK_FEATURES ||
+        die "the packages were not installed. Is the board on the internet, and is the clock right ($(date))?"
     [ -f $WORK/env/pyvenv.cfg ] || chroot $R python3 -m venv /work/env
     if [ -n "$PIP_PACKAGES" ]; then
         # shellcheck disable=SC2086
         chroot $R /work/env/bin/pip install -q --disable-pip-version-check $PIP_PACKAGES
     fi
+    echo "Building the pizero library."
+    rm -rf $R/usr/src/pizero
+    mkdir -p $R/usr/src
+    cp -r $PIZERO $R/usr/src/pizero
+    chroot $R make -s -C /usr/src/pizero install || die "the pizero library did not build"
+    # Python finds pizero through a .pth file, also in /work/env.
+    for py in /usr/bin/python3 /work/env/bin/python3; do
+        chroot $R $py -c 'import site; open(site.getsitepackages()[0] + "/pizero.pth", "w").write("/usr/lib/pizero\n")'
+    done
+    [ -d $WORK/examples ] || cp -r $PIZERO/examples $WORK/examples
     conf_sum > $STAMP
     sync
     echo "The development environment is ready."
@@ -152,8 +181,10 @@ cmd_status() {
         return
     fi
     echo "Data: $(df -h $DATA | awk 'NR == 2 { print $4 " free of " $2 }')"
+    echo "Features: $FEATURES"
     if ready; then
         echo "Environment: ready, Alpine Linux $(cat $R/etc/alpine-release)"
+        echo "Services: $(ls $SVC 2> /dev/null | tr '\n' ' ')"
     elif [ -f $STAMP ]; then
         echo "Environment: made with other settings. \"dev setup\" brings it up to date."
     else
@@ -171,6 +202,124 @@ cmd_reset() {
     locked_setup
 }
 
+# ---- Services ----
+
+svc_check() {
+    case "${1:-}" in
+    '' | *[!a-zA-Z0-9_-]*) die "a service name has letters, digits, - and _ only" ;;
+    esac
+    [ -f $SVC/$1/cmd ] || die "no service \"$1\". List them: dev service"
+}
+
+svc_running() {
+    [ -f $RUN/$1.pid ] && kill -0 "$(cat $RUN/$1.pid)" 2> /dev/null
+}
+
+# The keeper of one service (dev service-run NAME, in the background): starts
+# the command again 2 s after it stops, until "stop" removes the pid file.
+svc_run() {
+    echo $$ > $RUN/$1.pid
+    while [ -f $RUN/$1.pid ]; do
+        if [ "$(stat -c %s $SVC/$1/log 2> /dev/null || echo 0)" -gt 1048576 ]; then mv $SVC/$1/log $SVC/$1/log.old; fi
+        # Its own process group, so "stop" ends all its processes.
+        setsid chroot $R /bin/sh -c 'cd /work && exec /bin/sh -c "$1"' sh "$(cat $SVC/$1/cmd)" >> $SVC/$1/log 2>&1 &
+        echo $! > $RUN/$1.app
+        wait $! || true
+        sleep 2
+    done
+}
+
+svc_start() {
+    if svc_running $1; then return 0; fi
+    mkdir -p $RUN
+    setsid $0 service-run $1 < /dev/null > /dev/null 2>&1 &
+}
+
+svc_stop() {
+    [ -f $RUN/$1.pid ] || return 0
+    keeper=$(cat $RUN/$1.pid)
+    rm -f $RUN/$1.pid
+    kill $keeper 2> /dev/null || true
+    app=$(cat $RUN/$1.app 2> /dev/null || true)
+    rm -f $RUN/$1.app
+    [ -n "$app" ] || return 0
+    kill -TERM -$app 2> /dev/null || return 0
+    i=0
+    while kill -0 -$app 2> /dev/null; do
+        i=$((i + 1))
+        if [ $i -gt 30 ]; then
+            kill -KILL -$app 2> /dev/null || true
+            break
+        fi
+        sleep 0.1
+    done
+}
+
+cmd_service() {
+    if ! ready; then
+        if [ -f $STAMP ]; then (locked_setup) || true; else locked_setup; fi
+    fi
+    binds
+    env_vars
+    mkdir -p $SVC
+    action=${1:-list}
+    [ $# -eq 0 ] || shift
+    case "$action" in
+    list)
+        for d in $SVC/*/; do
+            [ -f $d/cmd ] || continue
+            n=$(basename $d)
+            state=stopped
+            if svc_running $n; then state=running; fi
+            printf '%-16s %-8s %s\n' "$n" $state "$(cat $d/cmd)"
+        done
+        ;;
+    add)
+        [ $# -ge 2 ] || die "usage: dev service add NAME CMD"
+        n=$1
+        shift
+        mkdir -p $SVC/$n
+        echo "$*" > $SVC/$n/cmd
+        svc_check $n
+        svc_stop $n
+        svc_start $n
+        echo "Service $n runs now and at every boot. Its output: dev service log $n"
+        ;;
+    remove)
+        svc_check "${1:-}"
+        svc_stop $1
+        rm -rf "${SVC:?}/$1"
+        ;;
+    start)
+        svc_check "${1:-}"
+        svc_start $1
+        ;;
+    stop)
+        svc_check "${1:-}"
+        svc_stop $1
+        ;;
+    restart)
+        svc_check "${1:-}"
+        svc_stop $1
+        svc_start $1
+        ;;
+    log)
+        svc_check "${1:-}"
+        touch $SVC/$1/log
+        if [ "${2:-}" = -f ]; then exec tail -n 40 -f $SVC/$1/log; fi
+        tail -n 40 $SVC/$1/log
+        ;;
+    start-all)
+        for d in $SVC/*/; do
+            if [ -f $d/cmd ]; then svc_start "$(basename $d)"; fi
+        done
+        ;;
+    *)
+        die "unknown: dev service $action. See the top of $0."
+        ;;
+    esac
+}
+
 case "${1:-}" in
 setup)
     ready || locked_setup
@@ -181,8 +330,25 @@ status)
 reset)
     cmd_reset
     ;;
+service)
+    shift
+    cmd_service "$@"
+    ;;
+service-run)
+    binds
+    env_vars
+    svc_run $2
+    ;;
 *)
-    ready || locked_setup
+    if ! ready; then
+        # An environment made with older settings still works when the
+        # update of it fails, for example without internet.
+        if [ -f $STAMP ]; then
+            (locked_setup) || echo "dev: the environment is not up to date. Using it as it is." >&2
+        else
+            locked_setup
+        fi
+    fi
     binds
     env_vars
     export PS1='(dev) \w # '

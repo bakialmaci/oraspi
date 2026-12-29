@@ -3,20 +3,31 @@
 # Provides:          oraspi-dev
 # Required-Start:    $local_fs
 # Default-Start:     5
-# Short-Description: Mount /data and keep the development environment ready
+# Short-Description: Load the drivers of the features, keep the development environment ready, start the services
 ### END INIT INFO
 
-# In the background: a new card needs a file system and downloads. The setup
-# is tried again until the network and the clock are there.
+# In the background, after SSH is up: the drivers take time to load, and a
+# new card needs a file system and downloads. The setup is tried again until
+# the network and the clock are there.
 case "$1" in
 start)
     (
+        . /etc/oraspi-features.conf
+        for m in $MODULES; do
+            modprobe $m
+        done
+        # The login on the USB serial port waits for a signal when the port
+        # was not there yet.
+        for p in $(pidof ttyrun); do
+            if grep -q ttyGS0 /proc/$p/cmdline; then kill $p; fi
+        done
         i=0
         until /usr/bin/dev setup; do
             i=$((i + 1))
-            [ $i -lt 10 ] || break
+            [ $i -lt 10 ] || exit 1
             sleep 30
         done
+        /usr/bin/dev service start-all
     ) < /dev/null > /run/oraspi-dev.log 2>&1 &
     ;;
 esac

@@ -8,12 +8,24 @@
 # has another address.
 #
 # On a new lease: show the address on the serial console and start time sync
-# (the Pi has no RTC and TLS needs a correct clock).
+# (the Pi has no RTC and TLS needs a correct clock). And write the name
+# servers again: the default script writes them through /etc/resolv.conf and
+# /var/run, and a lease that comes before the boot scripts made the /var/run
+# link loses them.
 
 # "ADDRESS PREFIX ROUTER" of the last lease. Updates keep it (oraspi-ota).
 LEASE=/etc/wpa_supplicant/last-lease
 # The address taken at boot. The file is there once the boot is over.
 EARLY=/run/oraspi-early-ip
+
+name_servers() {
+    {
+        if [ -n "$domain" ]; then echo "domain $domain"; fi
+        for i in $dns; do
+            echo "nameserver $i"
+        done
+    } > /run/resolv.conf
+}
 
 case "$1" in
 deconfig)
@@ -33,11 +45,13 @@ bound)
     if [ -n "$early" ] && [ "$early" != "$ip/$mask" ]; then ip addr del $early dev $interface 2> /dev/null; fi
     : > $EARLY
     echo "oraspi: $interface $ip" > /dev/console
+    name_servers
     pidof ntpd > /dev/null || ntpd -p pool.ntp.org
     lease="$ip $mask ${router%% *}"
     [ "$(cat $LEASE 2> /dev/null)" = "$lease" ] || echo "$lease" > $LEASE
     ;;
 renew)
+    name_servers
     pidof ntpd > /dev/null || ntpd -p pool.ntp.org
     ;;
 esac

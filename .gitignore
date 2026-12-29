@@ -7,3 +7,4 @@ sstate-cache/
 layers/bitbake/
 layers/meta-raspberrypi/
 layers/openembedded-core/
+.env.new

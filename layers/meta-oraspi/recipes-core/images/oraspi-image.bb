@@ -19,6 +19,36 @@ oraspi_root_password() {
         bbfatal "The root password was not set in the image."
 }
 
+# The settings in .env that change files of other packages (oraspi-config
+# wrote /etc/oraspi-features.conf): the login on the serial pins, the login on
+# the USB serial port, and SSH.
+ROOTFS_POSTPROCESS_COMMAND += "oraspi_settings"
+oraspi_settings() {
+    . ${IMAGE_ROOTFS}${sysconfdir}/oraspi-features.conf
+    inittab=${IMAGE_ROOTFS}${sysconfdir}/inittab
+    grep -q '^ttyS0:' $inittab || bbfatal "inittab has no login on ttyS0"
+    case " $FEATURES " in
+    *" console "*) ;;
+    *) sed -i '/^ttyS0:/d' $inittab ;;
+    esac
+    case " $FEATURES " in
+    *" usb "*) echo 'ttyGS0::respawn:${sbindir}/ttyrun ttyGS0 ${base_sbindir}/getty -L 115200 ttyGS0' >> $inittab ;;
+    esac
+    case " $FEATURES " in
+    *" ssh "*) ;;
+    *) rm ${IMAGE_ROOTFS}${sysconfdir}/rcS.d/S01dropbear ;;
+    esac
+}
+
+# The clock starts at the build time, not at a date years back: the board has
+# no clock chip, and HTTPS refuses certificates until the time is about right.
+# The time server corrects it a little later.
+ROOTFS_POSTPROCESS_COMMAND:append = " oraspi_build_time"
+oraspi_build_time() {
+    echo ${DATETIME} > ${IMAGE_ROOTFS}${sysconfdir}/timestamp
+}
+oraspi_build_time[vardepsexclude] = "DATETIME"
+
 # Install only what is listed here. Nothing comes in as a "recommendation".
 NO_RECOMMENDATIONS = "1"
 
@@ -28,12 +58,27 @@ NO_RECOMMENDATIONS = "1"
 FORCE_RO_REMOVE = "1"
 ROOTFS_RO_UNNEEDED:append = " util-linux-flock"
 
+# The drivers of every feature of the menu: the features can then change
+# without a new kernel build, and a module that is not loaded costs no memory.
+# USB devices load theirs when they are plugged in.
+ORASPI_FEATURE_MODULES = " \
+    kernel-module-i2c-bcm2835 kernel-module-i2c-dev \
+    kernel-module-spi-bcm2835 kernel-module-spidev \
+    kernel-module-w1-gpio kernel-module-w1-therm \
+    kernel-module-hci-uart kernel-module-rfcomm kernel-module-bnep kernel-module-hidp kernel-module-uhid \
+    kernel-module-dwc2 kernel-module-g-serial kernel-module-usb-f-acm \
+    kernel-module-cdc-acm kernel-module-ftdi-sio kernel-module-cp210x kernel-module-ch341 kernel-module-pl2303 \
+    kernel-module-tun \
+"
+
 IMAGE_INSTALL = " \
     packagegroup-core-boot \
     busybox-udhcpc \
     kernel-module-brcmfmac \
     kernel-module-brcmfmac-cyw \
     kernel-module-ipv6 \
+    ${ORASPI_FEATURE_MODULES} \
+    bluez-firmware-rpidistro-bcm43430a1-hcd \
     linux-firmware-rpidistro-bcm43430 \
     wireless-regdb-static \
     wpa-supplicant \
@@ -53,7 +98,8 @@ ROOTFS_POSTPROCESS_COMMAND += "oraspi_check_rootfs"
 oraspi_check_rootfs() {
     for f in /sbin/init /etc/inittab /etc/init.d/oraspi-network /usr/sbin/wpa_supplicant /usr/sbin/dropbear \
              /usr/sbin/oraspi-ota /usr/sbin/oraspi-tryboot /etc/init.d/oraspi-ota \
-             /usr/sbin/oraspi-names /usr/bin/dev /usr/sbin/oraspi-datapart /sbin/mkfs.ext4; do
+             /usr/sbin/oraspi-names /usr/bin/dev /usr/sbin/oraspi-datapart /sbin/mkfs.ext4 \
+             /usr/share/pizero/pizero.c /etc/oraspi-features.conf; do
         p=${IMAGE_ROOTFS}$f
         # Follow a link inside the image. Links can be absolute.
         if [ -L "$p" ]; then
