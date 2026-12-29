@@ -22,10 +22,16 @@ in `.env` (never committed). It takes the SSH key of your computer, and makes
 one if there is none. A password for root is optional: with it, other computers
 can log in over SSH too.
 
-Write `out/oraspi-raspberrypi0-wifi.wic.xz` to the SD card once, with
-`scripts/flash.sh` (Linux) or Raspberry Pi Imager ("Use custom", no OS
-customisation). Everything on the card is erased. The image holds the Wi-Fi key
-hash and your SSH key: do not share it.
+Put the SD card in the reader of your computer and write the image, once:
+
+```sh
+./oraspi flash          # asks which card if there are several, then erases it
+```
+
+It works on Linux, macOS and Windows. Only SD cards and USB drives are offered,
+never the disk of the computer. The image holds the Wi-Fi key hash and your SSH
+key: do not share it. Raspberry Pi Imager works too ("Use custom", no OS
+customisation, the file `out/oraspi-raspberrypi0-wifi.wic.xz`).
 
 From then on no card reader is needed:
 
@@ -54,7 +60,8 @@ needs only Docker, a POSIX shell and OpenSSH.
 |---|---|
 | Base | Yocto 6.0 "wrynose" LTS and meta-raspberrypi, pinned in [layers.conf](layers.conf). Machine `raspberrypi0-wifi`, tuned for ARM1176JZF-S with hardware floating point. |
 | Init | busybox init with mdev. No systemd, no udev. |
-| Speed | `performance` CPU governor (always 1 GHz), LZ4 kernel, no splash, no boot delay, quiet kernel, 16 MB for the GPU, one device tree. The network starts in the background. |
+| Speed | The SSH server and Wi-Fi start first: the network is up about 3.5 s after the kernel starts. `performance` CPU governor (always 1 GHz), LZ4 kernel without tracing, no splash, no boot delay, quiet kernel, 16 MB for the GPU, one device tree. The last Wi-Fi channel is tried first. |
+| USB | Off: the host driver takes 0.9 s of every boot. To use the USB port, remove `CONFIG_USB_DWCOTG` from `fast.cfg`. |
 | Network | wpa_supplicant, DHCP (udhcpc), IPv6, ntpd. Wi-Fi power save is off, so SSH reacts at once. `oraspi-names` answers for `pizero.local`. |
 | SSH | dropbear. Key login only, or also the password of root when `ORASPI_ROOT_PASSWORD` is set in `.env`. |
 | Commands | busybox (the usual Linux commands, with `ifconfig`, `route`, `arp`, `arping`), `curl`, `iw`, `wpa_cli`, `ssh`, `scp` |
@@ -110,16 +117,16 @@ SD card
 `os_prefix` in `config.txt` tells the firmware which slot to start. An update
 goes like this:
 
-1. `ota.sh` sends the update's file list. The board answers with the free slot
+1. `./oraspi ota` sends the update's file list. The board answers with the free slot
    and the boot files it already has.
-2. `ota.sh` sends only the missing files, as one stream over SSH.
+2. `./oraspi ota` sends only the missing files, as one stream over SSH.
 3. The board checks every file by SHA-256, writes the root file system to the
    free partition and the boot files to its folder, and reads everything back
    from the card. The slot is marked complete only after that.
 4. The board sets the firmware's one-shot `tryboot` flag and restarts. For this
    one boot the firmware reads `tryboot.txt` (the new slot, with the hardware
    watchdog on) instead of `config.txt`.
-5. On the new system, `oraspi-ota watch` keeps the watchdog fed. `ota.sh` logs
+5. On the new system, `oraspi-ota watch` keeps the watchdog fed. `./oraspi ota` logs
    in and runs `oraspi-ota commit`, which makes the new slot the default in
    `config.txt`.
 6. If there is no commit within 120 s, the board restarts. If the kernel or the

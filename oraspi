@@ -1,6 +1,6 @@
 #!/bin/sh
-# oraspi command line for Linux, macOS and WSL. On Windows, oraspi.cmd runs it
-# with the sh of Git for Windows. "build" runs in the build container and asks
+# oraspi command line for Linux, macOS and WSL: the whole tool is this one
+# file. On Windows, oraspi.cmd runs it with the sh of Git for Windows. "build" runs in the build container and asks
 # for the settings when .env does not have them. "ssh", "dev", "ota" and
 # "board" talk to the running board and find it on the local network.
 # Run "./oraspi help" for the list of commands.
@@ -84,12 +84,32 @@ inputs_sum() {
     find layers/meta-oraspi docker layers.conf .env -type f | LC_ALL=C sort | xargs cksum | cksum
 }
 
+# True when out/ holds a build of the files as they are now.
+built() {
+    [ -f $OTA ] && [ "$(cat $STAMP 2> /dev/null)" = "$(inputs_sum)" ]
+}
+
+# One build at a time: two would work in the same build folder.
+LOCK=out/.oraspi-build.lock
 build() {
     env_ready || configure
     env_ready || die "The settings are not complete."
+    mkdir -p out
+    if ! mkdir $LOCK 2> /dev/null; then
+        if kill -0 "$(cat $LOCK/pid 2> /dev/null)" 2> /dev/null; then die "A build is running already."; fi
+        # Left by a build that was killed.
+        rm -rf $LOCK
+        mkdir $LOCK
+    fi
+    echo $$ > $LOCK/pid
+    trap 'rm -rf $LOCK' EXIT
+    trap 'exit 1' HUP INT TERM
     sum=$(inputs_sum)
+    rm -f $STAMP
     container build
     echo "$sum" > $STAMP
+    rm -rf $LOCK
+    trap - EXIT
 }
 
 # ---- The board ----
@@ -130,16 +150,17 @@ scan() {
     ssh-keyscan -T 2 -t ed25519 $hosts 2>&1 | sed -n 's/^# \([0-9.]*\):22 SSH-2.0-dropbear.*/\1/p' | sort -u
 }
 
-# Choose one of the arguments with the arrow keys.
+# Choose one of the arguments with the arrow keys. CHOOSE_TITLE is the line
+# above them.
 choose() {
-    [ -t 0 ] || die "Several boards answer: $*. Set ORASPI_BOARD to one of them."
+    [ -t 0 ] || die "There are several to choose from, and no terminal to ask in: $*"
     count=$#
     sel=1
     esc=$(printf '\033')
     old=$(stty -g < /dev/tty)
     trap 'stty "$old" < /dev/tty' EXIT
     stty -icanon -echo min 1 time 0 < /dev/tty
-    echo "Several boards answer. Choose with the arrow keys, then Enter:" > /dev/tty
+    echo "$CHOOSE_TITLE Choose with the arrow keys, then Enter:" > /dev/tty
     while :; do
         i=1
         for item; do
@@ -195,15 +216,221 @@ find_board() {
     case $# in
     0) die "No board found. Is it on, and on this network? Or set ORASPI_BOARD to its address." ;;
     1) board=$1 ;;
-    *) board=$(choose "$@") ;;
+    *)
+        CHOOSE_TITLE="Several boards answer."
+        board=$(choose "$@")
+        ;;
     esac
     echo "$board" > $SAVED
     echo "$board"
 }
 
+# ---- Updates over SSH ----
+# The update goes to the slot that is not running, and the board starts it
+# once. It becomes the default only when a login to the new system works.
+# Otherwise the board goes back to the previous system by itself.
+
+# Run a command on the board. $1: seconds to wait for the connection.
+ota_run() {
+    t=$1
+    shift
+    # shellcheck disable=SC2086 # ORASPI_SSH_OPTS holds several options
+    ssh ${ORASPI_SSH_OPTS:-} -o BatchMode=yes -o ConnectTimeout="$t" \
+        -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "root@$board" "$@"
+}
+
+# Log in to the restarted board and keep the slot. "oraspi-ota commit" exits
+# with 3 while the old system still runs, and with 4 if the slot did not start.
+ota_confirm() {
+    slot=$1
+    old_boot=$2
+    echo "Waiting for the board to start slot $slot."
+    end=$(($(date +%s) + 200))
+    sleep 3
+    while :; do
+        rc=0
+        out=$(ota_run 3 oraspi-ota commit "$slot" "$old_boot" 2>&1) || rc=$?
+        case $rc in
+        0)
+            echo "$out"
+            return 0
+            ;;
+        3 | 255) ;;
+        *)
+            echo "$out" >&2
+            return 1
+            ;;
+        esac
+        if [ "$(date +%s)" -ge $end ]; then
+            echo "No answer from the board." >&2
+            return 1
+        fi
+        sleep 1
+    done
+}
+
+ota_update() {
+    file=${1:-$OTA}
+    [ -f "$file" ] || die "$file not found. Build it with: ./oraspi build"
+    start=$(date +%s)
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+    if ! tar -xf "$file" -C "$tmp" 2> /dev/null ||
+        [ "$(head -n 1 "$tmp/manifest" 2> /dev/null)" != "oraspi-ota 1" ]; then
+        die "$file is not an oraspi update file."
+    fi
+    echo "Update: oraspi $(sed -n 's/^version //p' "$tmp/manifest")"
+
+    # The board checks the update and names the boot files it already has.
+    rc=0
+    reply=$(ota_run 10 oraspi-ota prepare < "$tmp/manifest") || rc=$?
+    case $rc in
+    0) ;;
+    127) die "The board has no update support. Write the card once: ./oraspi flash" ;;
+    *) die "The board did not accept the update." ;;
+    esac
+    if echo "$reply" | grep -qx running-same; then
+        echo "The board already runs this build."
+        return
+    fi
+    slot=$(echo "$reply" | sed -n 's/^target //p')
+    old_boot=$(echo "$reply" | sed -n 's/^boot_id //p')
+
+    send="manifest rootfs.ext4.gz config.txt.gz cmdline.txt.gz"
+    kept=0
+    for p in $(sed -n 's/^boot [^ ]* [^ ]* //p' "$tmp/manifest"); do
+        if echo "$reply" | grep -qxF "have $p"; then
+            kept=$((kept + 1))
+        else
+            send="$send boot/$p.gz"
+        fi
+    done
+    # shellcheck disable=SC2086 # $send is a list of file names
+    kib=$(cd "$tmp" && du -ck $send | tail -n 1 | cut -f1)
+    echo "Sending $(((kib + 1023) / 1024)) MiB to slot $slot ($kept boot files are already on the board)."
+    # shellcheck disable=SC2086
+    (cd "$tmp" && COPYFILE_DISABLE=1 tar -cf - $send) | ota_run 10 oraspi-ota install ||
+        die "The update did not complete. The board keeps the previous system."
+
+    ota_confirm "$slot" "$old_boot" || die "The update was not kept. The board runs the previous system."
+    echo "Done in $(($(date +%s) - start)) s."
+}
+
+# ---- SD cards ----
+# Only removable disks are listed, and only a listed one is written: the disk
+# of the computer is never touched.
+
+# Windows is reached through PowerShell, from Git for Windows and from WSL.
+host_os() {
+    case "$(uname -s)" in
+    Darwin) echo mac ;;
+    MINGW* | MSYS*) echo windows ;;
+    Linux) if command -v powershell.exe > /dev/null; then echo windows; else echo linux; fi ;;
+    *) die "This computer is not supported. Use Raspberry Pi Imager." ;;
+    esac
+}
+
+win_ps() {
+    powershell.exe -NoProfile -NonInteractive -Command "$1" | tr -d '\r'
+}
+
+cards() {
+    case $(host_os) in
+    linux)
+        # Removable or USB, a whole disk, and not the disk of the system.
+        sys=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)" 2> /dev/null || true)
+        lsblk -dnpo NAME,TYPE,RM,TRAN,SIZE,MODEL | while read -r name type rm tran rest; do
+            # TRAN is empty for an SD slot: then SIZE is in its place.
+            case "$tran" in usb | mmc | sata | nvme | ata | scsi | virtio) ;; *) rest="$tran $rest" tran= ;; esac
+            [ "$type" = disk ] || continue
+            [ "$name" != "/dev/$sys" ] || continue
+            case "$rm:$tran:$name" in 1:* | *:usb:* | *:mmc:* | *:/dev/mmcblk*) ;; *) continue ;; esac
+            printf '%s\t%s\n' "$name" "$rest"
+        done
+        ;;
+    mac)
+        for d in $(diskutil list physical | sed -n 's|^\(/dev/disk[0-9]*\) .*|\1|p'); do
+            info=$(diskutil info "$d")
+            echo "$info" | grep -qE 'Protocol: +(USB|Secure Digital)' || continue
+            size=$(echo "$info" | sed -n 's/^ *Disk Size: *\([^(]*\)(.*/\1/p')
+            model=$(echo "$info" | sed -n 's/^ *Device \/ Media Name: *//p')
+            printf '%s\t%s%s\n' "$d" "$size" "$model"
+        done
+        ;;
+    windows)
+        win_ps "Get-Disk | Where-Object { \$_.BusType -in 'USB','SD','MMC' -and -not \$_.IsBoot -and -not \$_.IsSystem } | ForEach-Object { \"{0}\`t{1:N1} GB {2}\" -f \$_.Number, (\$_.Size / 1GB), \$_.FriendlyName }"
+        ;;
+    esac
+}
+
+# The image as a plain stream. xz comes from the build container when this
+# computer has none.
+unpack() {
+    if command -v xz > /dev/null; then
+        xz -dc "$1"
+    else
+        docker run --rm -i --entrypoint xz oraspi-builder -dc < "$1"
+    fi
+}
+
+card_write() {
+    id=$1
+    img=$2
+    [ -f "$img" ] || die "No image at $img. Run ./oraspi build first."
+    cards | cut -f1 | grep -qxF "$id" || die "$id is not an SD card or USB drive of this computer."
+    case $(host_os) in
+    linux)
+        for part in $(lsblk -lnpo NAME "$id" | tail -n +2); do
+            sudo umount "$part" 2> /dev/null || true
+        done
+        unpack "$img" | sudo dd of="$id" bs=4M conv=fsync status=progress
+        sync
+        ;;
+    mac)
+        diskutil unmountDisk "$id" > /dev/null
+        # rdisk: the raw device, many times faster.
+        unpack "$img" | sudo dd of="/dev/r${id#/dev/}" bs=4m
+        sync
+        diskutil eject "$id" > /dev/null || true
+        ;;
+    windows)
+        # PowerShell writes the disk, as administrator: Windows asks for that.
+        raw=${img%.xz}
+        unpack "$img" > "$raw"
+        trap 'rm -f "$raw" "$raw.ps1"' EXIT
+        if command -v wslpath > /dev/null; then win=$(wslpath -w "$raw"); else win=$(cygpath -w "$raw"); fi
+        cat > "$raw.ps1" << PS
+\$ErrorActionPreference = 'Stop'
+try {
+    Clear-Disk -Number $id -RemoveData -RemoveOEM -Confirm:\$false
+    \$in = [IO.File]::OpenRead('$win')
+    \$out = New-Object IO.FileStream('\\\\.\\PhysicalDrive$id', [IO.FileMode]::Open, [IO.FileAccess]::Write)
+    \$buf = New-Object byte[] (4MB)
+    while ((\$n = \$in.Read(\$buf, 0, \$buf.Length)) -gt 0) { \$out.Write(\$buf, 0, \$n) }
+    \$out.Flush(\$true); \$out.Close(); \$in.Close()
+    Set-Content -Path '$win.ok' -Value ok
+} catch {
+    Write-Host \$_
+    Read-Host 'Writing the card failed. Press Enter'
+}
+PS
+        rm -f "$raw.ok"
+        win_ps "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','$win.ps1'"
+        [ -f "$raw.ok" ] || die "Writing the card failed."
+        rm -f "$raw.ok"
+        ;;
+    esac
+}
+
 case "${1:-}" in
 build)
-    build
+    # Nothing to do when nothing changed. --force builds anyway.
+    if [ "${2:-}" != --force ] && built; then
+        echo "Nothing changed since the last build. Update file: $OTA"
+    else
+        build
+    fi
     ;;
 configure)
     configure
@@ -212,11 +439,30 @@ ota)
     shift
     # With no file given: build first, if something changed since the last build.
     if [ $# -eq 0 ]; then
-        if [ ! -f $OTA ] || [ "$(cat $STAMP 2> /dev/null)" != "$(inputs_sum)" ]; then build; fi
+        built || build
     fi
     board=$(find_board)
     echo "Board: $board"
-    exec scripts/ota.sh "$board" "$@"
+    case "${1:-}" in
+    --status)
+        ota_run 10 oraspi-ota status
+        ;;
+    --rollback)
+        start=$(date +%s)
+        reply=$(ota_run 10 oraspi-ota rollback) || die "The board did not start the rollback."
+        echo "$reply" | grep -v -E '^(target|boot_id) '
+        slot=$(echo "$reply" | sed -n 's/^target //p')
+        ota_confirm "$slot" "$(echo "$reply" | sed -n 's/^boot_id //p')" ||
+            die "The rollback was not kept. The board runs the system it had before."
+        echo "Done in $(($(date +%s) - start)) s."
+        ;;
+    -*)
+        die "usage: ./oraspi ota [FILE.ota | --status | --rollback]"
+        ;;
+    *)
+        ota_update "${1:-}"
+        ;;
+    esac
     ;;
 ssh)
     shift
@@ -233,6 +479,29 @@ dev)
     ;;
 board)
     echo "Board: $(find_board new)"
+    ;;
+flash)
+    # Write the image to an SD card in this computer. Builds first if needed.
+    built || build
+    cards=$(cards)
+    [ -n "$cards" ] || die "No SD card found. Put one in the reader of this computer."
+    if [ "$(echo "$cards" | wc -l)" -gt 1 ]; then
+        CHOOSE_TITLE="Several cards are in this computer."
+        # One menu line for each card: the tab becomes spaces.
+        card=$(echo "$cards" | tr '\t' ' ' | {
+            set --
+            while IFS= read -r line; do set -- "$@" "$line"; done
+            choose "$@" < /dev/tty
+        })
+    else
+        card=$(echo "$cards" | tr '\t' ' ')
+    fi
+    echo "Card: $card"
+    printf 'Everything on this card will be erased. Go on? [yes/no] '
+    read -r answer
+    [ "$answer" = yes ] || die "Stopped. Nothing was written."
+    card_write "${card%% *}" out/oraspi-$MACHINE.wic.xz
+    echo "Done. Put the card in the board and power it on. Then: ./oraspi ssh"
     ;;
 format)
     # Back to a fresh clone: the files as on GitHub, nothing else in the folder.

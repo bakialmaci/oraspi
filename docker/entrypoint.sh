@@ -27,6 +27,8 @@ Usage: oraspi <command>
 
   build       Build the image and the update file in out/. Asks for the
               Wi-Fi and SSH settings the first time and saves them in .env.
+  flash       Write the image to an SD card in this computer, for a new card.
+              Asks which card if there are several, and asks before erasing.
   ota         Send the build to the board. Builds first if something changed.
               --status shows the systems, --rollback goes back.
   ssh         Log in to the board
@@ -43,8 +45,6 @@ Usage: oraspi <command>
 The board is found on the local network. With several boards you choose one.
 Set ORASPI_BOARD to use a name or address directly.
 
-Flash out/oraspi-raspberrypi0-wifi.wic.xz with scripts/flash.sh (Linux)
-or Raspberry Pi Imager (macOS, Windows).
 EOF
 }
 
@@ -154,9 +154,12 @@ cmd_build() {
     (
         # The image holds the Wi-Fi key hash and the SSH key: keep it private.
         umask 077
-        cp -L "$deploy/$IMAGE-$MACHINE.rootfs.wic.xz" "$OUT/oraspi-$MACHINE.wic.xz"
-        cp -L "$deploy/$IMAGE-$MACHINE.rootfs.wic.bmap" "$OUT/oraspi-$MACHINE.wic.bmap"
-        cp -L "$deploy/$IMAGE-$MACHINE.rootfs.ota" "$OUT/oraspi-$MACHINE.ota"
+        # Copy, then rename: a build that is stopped leaves no half file.
+        local ext
+        for ext in wic.xz wic.bmap ota; do
+            cp -L "$deploy/$IMAGE-$MACHINE.rootfs.$ext" "$OUT/oraspi-$MACHINE.$ext.tmp"
+            mv "$OUT/oraspi-$MACHINE.$ext.tmp" "$OUT/oraspi-$MACHINE.$ext"
+        done
     )
     echo
     echo "Image: out/oraspi-$MACHINE.wic.xz"
