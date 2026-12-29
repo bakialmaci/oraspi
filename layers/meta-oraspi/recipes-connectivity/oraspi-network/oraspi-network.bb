@@ -7,9 +7,11 @@ S = "${UNPACKDIR}"
 
 inherit allarch update-rc.d
 
-# After populate-volatile (S37), so /var/run and /etc/resolv.conf are in place.
+# Among the first scripts, right after SSH (S01dropbear): joining the Wi-Fi
+# network takes the longest. /run is mounted from inittab, and that is all the
+# script needs.
 INITSCRIPT_NAME = "oraspi-network"
-INITSCRIPT_PARAMS = "start 40 S . stop 20 0 6 ."
+INITSCRIPT_PARAMS = "start 01 S . stop 20 0 6 ."
 
 do_install() {
     install -D -m 0755 ${UNPACKDIR}/oraspi-network ${D}${sysconfdir}/init.d/oraspi-network

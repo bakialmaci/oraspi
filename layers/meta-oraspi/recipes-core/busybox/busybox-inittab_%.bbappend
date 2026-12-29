@@ -5,4 +5,9 @@ do_install:append() {
     if grep -q devtmpfs ${D}${sysconfdir}/inittab; then
         bbfatal "inittab still mounts devtmpfs"
     fi
+
+    # Load the Wi-Fi driver as the first thing: the chip takes its firmware
+    # while the rest of the boot goes on (see oraspi-network).
+    sed -i '\#^::sysinit:/bin/mount -t sysfs sysfs /sys$#a ::sysinit:/sbin/modprobe brcmfmac' ${D}${sysconfdir}/inittab
+    grep -q 'modprobe brcmfmac' ${D}${sysconfdir}/inittab || bbfatal "inittab does not load the Wi-Fi driver"
 }
