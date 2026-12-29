@@ -19,6 +19,10 @@ do_image_ota[depends] += "virtual/kernel:do_deploy rpi-bootfiles:do_deploy"
 
 # The board reads the written root file system back in 1 MiB blocks.
 IMAGE_ROOTFS_ALIGNMENT = "1024"
+# 32 MiB instead of the default 64: an update writes the whole file system and
+# reads it back, so half the size is half the time. It grows by itself when
+# the system needs more. Your own files go to /data.
+IMAGE_ROOTFS_SIZE = "32768"
 # Each root partition is 256 MiB (oraspi.wks.in).
 IMAGE_ROOTFS_MAXSIZE = "262144"
 
