@@ -1,2 +1,3 @@
 # Key-only login (-s). Root may log in with a key from authorized_keys.
+# The image recipe takes -s away when .env sets a root password.
 DROPBEAR_EXTRA_ARGS="-s"

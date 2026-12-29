@@ -41,11 +41,11 @@ The commands use `pizero.local`. Set `ORASPI_BOARD` for another name or address.
 | Init | busybox init with mdev. No systemd, no udev. |
 | Speed | `performance` CPU governor (always 1 GHz), LZ4 kernel, no splash, no boot delay, quiet kernel, 16 MB for the GPU, one device tree. The network starts in the background. |
 | Network | wpa_supplicant, DHCP (udhcpc), IPv6, ntpd. Wi-Fi power save is off, so SSH reacts at once. `oraspi-names` answers for `pizero.local`. |
-| SSH | dropbear, key login only. |
+| SSH | dropbear. Key login only, or also the password of root when `ORASPI_ROOT_PASSWORD` is set in `.env`. |
 | Commands | busybox (the usual Linux commands, with `ifconfig`, `route`, `arp`, `arping`), `curl`, `iw`, `wpa_cli`, `ssh`, `scp` |
 | Storage | Two root file systems (slot a and b), 256 MB each. `/boot` is read-only. Logs and `/tmp` are in RAM. `/data` takes the rest of the card and is kept by updates. |
 | Development | `dev`: Alpine Linux in `/data` with gcc, g++, make, python3, pip, git, nano and tcpdump. |
-| Console | GPIO 14/15, 115200 baud. `root` has no password there: only for someone with the board in hand. |
+| Console | GPIO 14/15, 115200 baud. `root` has no password there (only for someone with the board in hand), unless `ORASPI_ROOT_PASSWORD` is set. |
 
 To add a package, append it to `IMAGE_INSTALL` in
 `layers/meta-oraspi/recipes-core/images/oraspi-image.bb`. `./oraspi shell`

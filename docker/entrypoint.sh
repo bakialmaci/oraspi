@@ -97,7 +97,7 @@ enter_build_env() {
 
 cmd_configure() {
     [ -t 0 ] || die "configure needs an interactive terminal."
-    local answer ssid psk country key
+    local answer ssid psk country key password
     if [ -f "$ENV_FILE" ]; then
         read -rp ".env already exists. Replace it? [y/N] " answer
         [[ $answer == [yY] ]] || exit 0
@@ -120,10 +120,14 @@ cmd_configure() {
     [[ $key =~ ^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa)\  ]] ||
         die "That is not an SSH public key line."
 
+    IFS= read -rsp "Password of root for SSH (hidden, empty for key-only login): " password
+    echo
+    [ -z "$password" ] || [ ${#password} -ge 8 ] || die "The password must be 8 characters or more."
+
     (
         umask 077
-        printf 'ORASPI_WIFI_SSID=%s\nORASPI_WIFI_PSK=%s\nORASPI_WIFI_COUNTRY=%s\nORASPI_SSH_AUTHORIZED_KEY=%s\n' \
-            "$ssid" "$psk" "${country^^}" "$key" > "$ENV_FILE"
+        printf 'ORASPI_WIFI_SSID=%s\nORASPI_WIFI_PSK=%s\nORASPI_WIFI_COUNTRY=%s\nORASPI_SSH_AUTHORIZED_KEY=%s\nORASPI_ROOT_PASSWORD=%s\n' \
+            "$ssid" "$psk" "${country^^}" "$key" "$password" > "$ENV_FILE"
     )
     echo "Saved .env. Next: oraspi build"
 }

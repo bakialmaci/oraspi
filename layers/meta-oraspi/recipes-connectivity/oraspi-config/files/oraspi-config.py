@@ -8,8 +8,10 @@ Keys read from the env file (KEY=value, one per line, no quotes):
   ORASPI_WIFI_PSK             passphrase, 8 to 63 characters
   ORASPI_WIFI_COUNTRY         optional, two letters, default NL
   ORASPI_SSH_AUTHORIZED_KEY   one public key line for root
+  ORASPI_ROOT_PASSWORD        optional, password of root for SSH and the console
 
-The passphrase is never printed. Only its WPA hash goes into the image.
+The passphrase and the password are never printed. Only their hashes go into
+the image.
 """
 import hashlib
 import os
@@ -58,6 +60,7 @@ def main():
     psk = env.get("ORASPI_WIFI_PSK", "")
     country = env.get("ORASPI_WIFI_COUNTRY", "NL").upper()
     pubkey = env.get("ORASPI_SSH_AUTHORIZED_KEY", "").strip()
+    password = env.get("ORASPI_ROOT_PASSWORD", "")
 
     if not 1 <= len(ssid.encode("utf-8")) <= 32:
         fail("ORASPI_WIFI_SSID is missing or longer than 32 bytes")
@@ -89,6 +92,14 @@ def main():
     write(os.path.join(ssh_dir, "authorized_keys"), pubkey + "\n", 0o600)
     os.chmod(ssh_dir, 0o700)
     os.chmod(home, 0o700)
+
+    # The image recipe moves the hash into /etc/passwd (oraspi_root_password).
+    if password:
+        if ":" in password or len(password) < 8:
+            fail("ORASPI_ROOT_PASSWORD must be 8 characters or more, without ':'")
+        import crypt
+        pw_hash = crypt.crypt(password, crypt.mksalt(crypt.METHOD_SHA512))
+        write(os.path.join(root, "etc/oraspi-root.hash"), pw_hash + "\n", 0o600)
 
 
 if __name__ == "__main__":

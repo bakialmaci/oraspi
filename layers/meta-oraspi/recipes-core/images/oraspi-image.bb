@@ -3,9 +3,21 @@ LICENSE = "MIT"
 
 inherit core-image oraspi-ota-image
 
-# root has no password on the serial console (physical access only).
-# SSH stays key-only (see the dropbear bbappend).
+# root has no password on the serial console (physical access only), and SSH
+# is key-only (see the dropbear bbappend). With ORASPI_ROOT_PASSWORD in .env,
+# root has that password on the console and SSH accepts it too.
 IMAGE_FEATURES = "empty-root-password"
+
+ROOTFS_POSTPROCESS_COMMAND += "oraspi_root_password"
+oraspi_root_password() {
+    f=${IMAGE_ROOTFS}${sysconfdir}/oraspi-root.hash
+    [ -f $f ] || return 0
+    sed -i "s|^root:[^:]*:|root:$(cat $f):|" ${IMAGE_ROOTFS}${sysconfdir}/passwd
+    sed -i 's|^DROPBEAR_EXTRA_ARGS="-s"$|DROPBEAR_EXTRA_ARGS=""|' ${IMAGE_ROOTFS}${sysconfdir}/default/dropbear
+    rm $f
+    grep -q '^root:[$]6[$]' ${IMAGE_ROOTFS}${sysconfdir}/passwd && grep -qx 'DROPBEAR_EXTRA_ARGS=""' ${IMAGE_ROOTFS}${sysconfdir}/default/dropbear ||
+        bbfatal "The root password was not set in the image."
+}
 
 # Install only what is listed here. Nothing comes in as a "recommendation".
 NO_RECOMMENDATIONS = "1"

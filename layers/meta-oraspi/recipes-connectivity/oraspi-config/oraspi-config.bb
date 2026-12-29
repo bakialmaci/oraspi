@@ -1,4 +1,4 @@
-SUMMARY = "oraspi device settings: Wi-Fi network and SSH key for root"
+SUMMARY = "oraspi device settings: Wi-Fi network, SSH key and password for root"
 DESCRIPTION = "Reads the project .env file at build time. The Wi-Fi passphrase \
 is not stored in this layer and is never printed; only its WPA hash is installed."
 LICENSE = "MIT"
@@ -21,5 +21,6 @@ do_install() {
 FILES:${PN} = " \
     ${sysconfdir}/wpa_supplicant/wpa_supplicant-wlan0.conf \
     ${ROOT_HOME}/.ssh \
+    ${sysconfdir}/oraspi-root.hash \
 "
 CONFFILES:${PN} = "${sysconfdir}/wpa_supplicant/wpa_supplicant-wlan0.conf"
