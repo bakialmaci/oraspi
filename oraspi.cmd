@@ -1,16 +1,12 @@
 @echo off
-rem oraspi command line for Windows. Every command runs in the build container,
-rem except "ssh". Run "oraspi help" for the list of commands.
+rem oraspi command line for Windows: runs the "oraspi" script with the sh of
+rem Git for Windows. Run "oraspi help" for the list of commands.
 setlocal
-cd /d "%~dp0"
-
-rem This talks to the running board: no build container.
-if /i not "%~1"=="ssh" goto build
-ssh root@pizero.local
-exit /b
-:build
-
-where docker >nul 2>nul || (echo error: Docker is not installed. 1>&2 & exit /b 1)
-
-docker build -q -t oraspi-builder docker >nul || exit /b 1
-docker run --rm -it --init -v "%CD%:/src" -v oraspi-work:/work oraspi-builder %*
+set "SH="
+for %%s in (sh.exe) do set "SH=%%~$PATH:s"
+if not defined SH if exist "%ProgramFiles%\Git\bin\sh.exe" set "SH=%ProgramFiles%\Git\bin\sh.exe"
+if not defined SH (
+    echo error: Git for Windows is not installed. 1>&2
+    exit /b 1
+)
+"%SH%" "%~dp0oraspi" %*

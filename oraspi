@@ -1,44 +1,262 @@
 #!/bin/sh
-# oraspi command line for Linux and macOS. Every command runs in the build
-# container, except "ssh", "dev" and "ota", which talk to the running board.
+# oraspi command line for Linux, macOS and WSL. On Windows, oraspi.cmd runs it
+# with the sh of Git for Windows. "build" runs in the build container and asks
+# for the settings when .env does not have them. "ssh", "dev", "ota" and
+# "board" talk to the running board and find it on the local network.
 # Run "./oraspi help" for the list of commands.
 set -e
 cd "$(dirname "$0")"
 
-BOARD=${ORASPI_BOARD:-pizero.local}
+MACHINE=raspberrypi0-wifi
+IMAGE=oraspi-builder
+VOLUME=oraspi-work
+OTA=out/oraspi-$MACHINE.ota
+# Checksum of what the last build was made from.
+STAMP=out/.oraspi-$MACHINE.stamp
+# The board found last time.
+SAVED=.oraspi-board
+# A new board is trusted on the first login, without a question.
+SSH_OPTS=${ORASPI_SSH_OPTS:--o StrictHostKeyChecking=accept-new}
+export ORASPI_SSH_OPTS="$SSH_OPTS"
+
+die() {
+    echo "error: $*" >&2
+    exit 1
+}
+
+# ---- The build container ----
+
+container() {
+    command -v docker > /dev/null || die "Docker is not installed."
+    # On Linux the container user takes the host IDs, so out/ and .env stay yours.
+    build_args=
+    src=$PWD
+    case "$(uname -s)" in
+    Linux) build_args="--build-arg UID=$(id -u) --build-arg GID=$(id -g)" ;;
+    # Git for Windows: Docker needs the Windows path, as it is.
+    MINGW* | MSYS*)
+        src=$(pwd -W)
+        export MSYS_NO_PATHCONV=1
+        ;;
+    esac
+    # Quick when nothing changed: every step comes from the Docker cache.
+    # shellcheck disable=SC2086 # build_args holds several options
+    if ! log=$(docker build -q -t $IMAGE $build_args docker 2>&1); then
+        echo "$log" >&2
+        exit 1
+    fi
+    tty=
+    if [ -t 0 ] && [ -t 1 ]; then tty=-it; fi
+    docker run --rm $tty --init -e ORASPI_DEFAULT_SSID -e ORASPI_DEFAULT_KEY \
+        -v "$src:/src" -v $VOLUME:/work $IMAGE "$@"
+}
+
+env_ready() {
+    for key in ORASPI_WIFI_SSID ORASPI_WIFI_PSK ORASPI_SSH_AUTHORIZED_KEY; do
+        grep -q "^$key=." .env 2> /dev/null || return 1
+    done
+}
+
+# Ask for the settings. The SSH key of this computer and the Wi-Fi network it
+# is on are offered, so there is little to type.
+configure() {
+    [ -t 0 ] || die "The settings are not complete. Run ./oraspi build in a terminal."
+    key=
+    for f in "$HOME/.ssh/id_ed25519.pub" "$HOME/.ssh/id_ecdsa.pub" "$HOME/.ssh/id_rsa.pub"; do
+        if [ -f "$f" ]; then
+            key=$(cat "$f")
+            break
+        fi
+    done
+    if [ -z "$key" ] && command -v ssh-keygen > /dev/null; then
+        echo "This computer has no SSH key. Making one: $HOME/.ssh/id_ed25519"
+        mkdir -p "$HOME/.ssh"
+        ssh-keygen -q -t ed25519 -N '' -f "$HOME/.ssh/id_ed25519"
+        key=$(cat "$HOME/.ssh/id_ed25519.pub")
+    fi
+    ORASPI_DEFAULT_KEY=$key
+    ORASPI_DEFAULT_SSID=$(nmcli -t -f active,ssid dev wifi 2> /dev/null | sed -n 's/^yes://p' | head -n 1)
+    export ORASPI_DEFAULT_KEY ORASPI_DEFAULT_SSID
+    container configure
+}
+
+inputs_sum() {
+    find layers/meta-oraspi docker layers.conf .env -type f | LC_ALL=C sort | xargs cksum | cksum
+}
+
+build() {
+    env_ready || configure
+    env_ready || die "The settings are not complete."
+    sum=$(inputs_sum)
+    container build
+    echo "$sum" > $STAMP
+}
+
+# ---- The board ----
+
+# The machine name of an oraspi board, empty if it is not one or the SSH key
+# of this computer is not accepted.
+probe() {
+    # shellcheck disable=SC2086 # SSH_OPTS holds several options
+    ssh $SSH_OPTS -o BatchMode=yes -o ConnectTimeout=3 "root@$1" 'cat /boot/slot-?/manifest' 2> /dev/null |
+        sed -n 's/^machine //p' | head -n 1
+}
+
+# The local networks of this computer, as the first three numbers (a.b.c).
+# ipconfig.exe: in WSL the board is on the network of Windows.
+subnets() {
+    {
+        if command -v ip > /dev/null; then
+            ip -4 -o addr show scope global | awk '$2 !~ /^(docker|br-|veth|virbr)/ { print $4 }'
+        else
+            ifconfig 2> /dev/null | awk '$1 == "inet" { print $2 }'
+        fi
+        ipconfig.exe 2> /dev/null | tr -d '\r' | awk -F': ' '/IPv4/ { print $2 }'
+    } | awk -F'[./]' '$1 == 10 || ($1 == 192 && $2 == 168) || ($1 == 172 && $2 >= 16 && $2 <= 31) { print $1 "." $2 "." $3 }' | sort -u
+}
+
+# Addresses that answer as an oraspi board: its SSH server is dropbear.
+scan() {
+    hosts=
+    for net in $(subnets); do
+        i=1
+        while [ $i -le 254 ]; do
+            hosts="$hosts $net.$i"
+            i=$((i + 1))
+        done
+    done
+    [ -n "$hosts" ] || return 0
+    # shellcheck disable=SC2086 # a list of addresses
+    ssh-keyscan -T 2 -t ed25519 $hosts 2>&1 | sed -n 's/^# \([0-9.]*\):22 SSH-2.0-dropbear.*/\1/p' | sort -u
+}
+
+# Choose one of the arguments with the arrow keys.
+choose() {
+    [ -t 0 ] || die "Several boards answer: $*. Set ORASPI_BOARD to one of them."
+    count=$#
+    sel=1
+    esc=$(printf '\033')
+    old=$(stty -g < /dev/tty)
+    trap 'stty "$old" < /dev/tty' EXIT
+    stty -icanon -echo min 1 time 0 < /dev/tty
+    echo "Several boards answer. Choose with the arrow keys, then Enter:" > /dev/tty
+    while :; do
+        i=1
+        for item; do
+            mark=' '
+            if [ $i -eq $sel ]; then mark='>'; fi
+            printf '\r\033[K%s %s\n' "$mark" "$item"
+            i=$((i + 1))
+        done > /dev/tty
+        k=$(dd bs=1 count=1 2> /dev/null < /dev/tty)
+        if [ "$k" = "$esc" ]; then k=$(dd bs=1 count=2 2> /dev/null < /dev/tty); fi
+        case "$k" in
+        '[A' | k) if [ $sel -gt 1 ]; then sel=$((sel - 1)); fi ;;
+        '[B' | j) if [ $sel -lt $count ]; then sel=$((sel + 1)); fi ;;
+        '') break ;;
+        esac
+        printf '\033[%sA' "$count" > /dev/tty
+    done
+    stty "$old" < /dev/tty
+    trap - EXIT
+    eval "echo \"\${$sel}\""
+}
+
+# Print the address of the board. ORASPI_BOARD wins, then the board found
+# last time if it still answers, then a search of the local network.
+# $1 = new: always search.
+find_board() {
+    if [ -n "${ORASPI_BOARD:-}" ]; then
+        echo "$ORASPI_BOARD"
+        return
+    fi
+    if [ "${1:-}" != new ] && [ -s $SAVED ]; then
+        board=$(cat $SAVED)
+        if [ "$(probe "$board")" = $MACHINE ]; then
+            echo "$board"
+            return
+        fi
+    fi
+    echo "Looking for the board on the local network." >&2
+    ours=
+    others=
+    for ip in $(scan); do
+        m=$(probe "$ip")
+        if [ "$m" = $MACHINE ]; then
+            ours="$ours $ip"
+        elif [ -z "$m" ]; then
+            others="$others $ip"
+        fi
+    done
+    # No board takes the key of this computer: maybe one takes the password.
+    [ -n "$ours" ] || ours=$others
+    # shellcheck disable=SC2086 # a list of addresses
+    set -- $ours
+    case $# in
+    0) die "No board found. Is it on, and on this network? Or set ORASPI_BOARD to its address." ;;
+    1) board=$1 ;;
+    *) board=$(choose "$@") ;;
+    esac
+    echo "$board" > $SAVED
+    echo "$board"
+}
+
 case "${1:-}" in
-ssh)
-    shift
-    exec ssh "root@$BOARD" "$@"
+build)
+    build
     ;;
-dev)
-    shift
-    # -t: a terminal, for the shell and for editors.
-    exec ssh -t "root@$BOARD" dev "$@"
+configure)
+    configure
     ;;
 ota)
     shift
-    exec scripts/ota.sh "$BOARD" "$@"
+    # With no file given: build first, if something changed since the last build.
+    if [ $# -eq 0 ]; then
+        if [ ! -f $OTA ] || [ "$(cat $STAMP 2> /dev/null)" != "$(inputs_sum)" ]; then build; fi
+    fi
+    board=$(find_board)
+    echo "Board: $board"
+    exec scripts/ota.sh "$board" "$@"
+    ;;
+ssh)
+    shift
+    board=$(find_board)
+    # shellcheck disable=SC2086
+    exec ssh $SSH_OPTS "root@$board" "$@"
+    ;;
+dev)
+    shift
+    board=$(find_board)
+    # -t: a terminal, for the shell and for editors.
+    # shellcheck disable=SC2086
+    exec ssh $SSH_OPTS -t "root@$board" dev "$@"
+    ;;
+board)
+    echo "Board: $(find_board new)"
+    ;;
+format)
+    # Back to a fresh clone: the files as on GitHub, nothing else in the folder.
+    command -v git > /dev/null || die "git is not installed."
+    all=
+    if [ "${2:-}" = --all ]; then all=1; fi
+    git fetch -q || echo "Note: GitHub was not reached. The last known state is used." >&2
+    target=$(git rev-parse -q --verify '@{upstream}' 2> /dev/null) || target=$(git rev-parse HEAD)
+    echo "This makes the project folder as it is on GitHub ($(git rev-parse --short "$target")). It removes:"
+    echo "  - the settings (.env), the builds in out/ and the saved board"
+    echo "  - $(git status --porcelain --ignored | wc -l | tr -d ' ') changed, new or ignored files and folders"
+    echo "  - $(git rev-list --count "$target..HEAD") commits that are not on GitHub"
+    if [ -n "$all" ]; then echo "  - the build container and its data: the next build takes hours"; fi
+    printf 'There is no way back. Go on? [yes/no] '
+    read -r answer
+    [ "$answer" = yes ] || die "Stopped. Nothing was removed."
+    if [ -n "$all" ] && command -v docker > /dev/null; then
+        docker volume rm -f $VOLUME > /dev/null
+        docker image rm -f $IMAGE > /dev/null 2>&1 || true
+    fi
+    # In a new shell: this script is replaced while it runs.
+    exec sh -c 'git reset -q --hard "$0" && git clean -q -fdx && echo "Done. Start again with: ./oraspi build"' "$target"
+    ;;
+*)
+    container "$@"
     ;;
 esac
-
-IMAGE=oraspi-builder
-VOLUME=oraspi-work
-
-command -v docker > /dev/null || { echo "error: Docker is not installed." >&2; exit 1; }
-
-# On Linux the container user takes the host IDs, so out/ and .env stay yours.
-build_args=
-if [ "$(uname -s)" = Linux ]; then
-    build_args="--build-arg UID=$(id -u) --build-arg GID=$(id -g)"
-fi
-
-# Quick when nothing changed: every step comes from the Docker cache.
-if ! log=$(docker build -q -t $IMAGE $build_args docker 2>&1); then
-    echo "$log" >&2
-    exit 1
-fi
-
-tty=
-[ -t 0 ] && [ -t 1 ] && tty=-it
-exec docker run --rm $tty --init -v "$PWD:/src" -v $VOLUME:/work $IMAGE "$@"

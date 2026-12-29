@@ -9,29 +9,44 @@ the other parts for the Raspberry Pi 3 B+ are on `main`.
 
 ## Quick start
 
-You need Docker (about 100 GB of disk space, 4 GB of memory or more), an SSH
-key and a 2.4 GHz Wi-Fi network: the Zero W has no 5 GHz radio.
+You need Docker (about 100 GB of disk space, 4 GB of memory or more) and a
+2.4 GHz Wi-Fi network: the Zero W has no 5 GHz radio. It works the same on
+Linux, macOS, WSL 2 and Windows (there: `oraspi.cmd`, with Git for Windows).
 
 ```sh
-./oraspi configure      # Wi-Fi and SSH key, saved in .env (never committed)
 ./oraspi build          # the first build takes hours, later ones minutes
-./oraspi ssh            # log in as root@pizero.local
-./oraspi dev            # the development environment on the board
 ```
 
-Write `out/oraspi-raspberrypi0-wifi.wic.xz` to the SD card with
+The first time, `build` asks for the Wi-Fi name and passphrase and saves them
+in `.env` (never committed). It takes the SSH key of your computer, and makes
+one if there is none. A password for root is optional: with it, other computers
+can log in over SSH too.
+
+Write `out/oraspi-raspberrypi0-wifi.wic.xz` to the SD card once, with
 `scripts/flash.sh` (Linux) or Raspberry Pi Imager ("Use custom", no OS
 customisation). Everything on the card is erased. The image holds the Wi-Fi key
 hash and your SSH key: do not share it.
 
-After a change, no card reader is needed:
+From then on no card reader is needed:
 
 ```sh
-./oraspi build
-./oraspi ota              # --status shows the slots, --rollback goes back
+./oraspi ota            # builds if something changed, then updates the board
+./oraspi ssh            # log in as root
+./oraspi dev            # the development environment on the board
 ```
 
-The commands use `pizero.local`. Set `ORASPI_BOARD` for another name or address.
+These commands find the board on the local network by themselves and remember
+it. If several boards answer, you choose one with the arrow keys.
+`./oraspi board` searches again. `ORASPI_BOARD=ADDRESS` skips the search.
+`./oraspi ota --status` shows the systems on the board, `--rollback` goes back.
+
+`./oraspi format` makes the project folder as it is on GitHub again, for a new
+start: it removes `.env`, the builds and every local change, after you type
+`yes`. With `--all` it also removes the build container and its data.
+
+Everything is built in the container. The base image, the Yocto layers and
+every source are pinned, so each computer makes the same system. Your computer
+needs only Docker, a POSIX shell and OpenSSH.
 
 ## The system
 
