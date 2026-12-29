@@ -1,6 +1,6 @@
 #!/bin/sh
-# oraspi-ota: A/B updates. scripts/ota.sh on the build machine drives it over
-# SSH (see the README, "Updates over SSH").
+# oraspi-ota: A/B updates. "oraspi ota" on the build machine drives it over
+# SSH (see the README, "How updates work").
 #
 # Slot a boots /boot/slot-a/ with the root file system on /dev/mmcblk0p2, slot
 # b boots /boot/slot-b/ with /dev/mmcblk0p3. os_prefix in /boot/config.txt
@@ -9,9 +9,9 @@
 # An update is written to the slot that is not running and started once: the
 # firmware's tryboot flag makes the next boot read /boot/tryboot.txt (the new
 # slot, with the hardware watchdog on) instead of config.txt. The update is
-# kept only when ota.sh logs in to the new system and runs "commit" in time.
-# A kernel that does not start, a hang, no network or no login all end in a
-# reset, and the firmware starts the old slot again.
+# kept only when "oraspi ota" logs in to the new system and runs "commit" in
+# time. A kernel that does not start, a hang, no network or no login all end
+# in a reset, and the firmware starts the old slot again.
 #
 #   status                 show the slots
 #   prepare < MANIFEST     check an update, list the boot files already here

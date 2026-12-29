@@ -24,9 +24,9 @@ SRC_URI += "file://0002-wifi-brcmfmac-do-not-log-refused-action-frames-as-errors
 # minutes of a kernel build, and none of them could be loaded on the board.
 # What is built into the kernel does not change.
 #
-# The drivers of every feature in conf/oraspi-features.conf are built, so
-# turning a feature on or off does not build the kernel again. A module that
-# is not loaded costs no memory and no boot time.
+# The drivers of every feature in oraspi-features.conf (oraspi-config) are
+# built, so turning a feature on or off does not build the kernel again. A
+# module that is not loaded costs no memory and no boot time.
 ORASPI_KERNEL_MODULES = " \
     CFG80211 BRCMFMAC BRCMUTIL RFKILL IPV6 TUN \
     I2C_BCM2835 I2C_CHARDEV \
