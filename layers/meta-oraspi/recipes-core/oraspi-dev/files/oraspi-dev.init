@@ -1,0 +1,22 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          oraspi-dev
+# Required-Start:    $local_fs
+# Default-Start:     5
+# Short-Description: Mount /data and keep the development environment ready
+### END INIT INFO
+
+# In the background: a new card needs a file system and downloads. The setup
+# is tried again until the network and the clock are there.
+case "$1" in
+start)
+    (
+        i=0
+        until /usr/bin/dev setup; do
+            i=$((i + 1))
+            [ $i -lt 10 ] || break
+            sleep 30
+        done
+    ) < /dev/null > /run/oraspi-dev.log 2>&1 &
+    ;;
+esac

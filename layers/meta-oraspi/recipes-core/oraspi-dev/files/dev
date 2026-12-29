@@ -1,0 +1,192 @@
+#!/bin/sh
+# dev: the development environment of the board (gcc, g++, make, python3, pip,
+# git, apk). It is an Alpine Linux system in /data/alpine, on partition 4 of
+# the card, so updates of the main system keep it. /etc/oraspi-dev.conf lists
+# its packages.
+#
+#   dev              open a shell in /work, with the Python environment active
+#   dev CMD [ARG]    run one command in /work, for example: dev gcc a.c
+#   dev setup        make the environment, or bring it up to date after a
+#                    change of the settings (also runs at boot)
+#   dev status       show the state of the environment
+#   dev reset        make the environment again. Files in /work are kept,
+#                    but not /work/env.
+#
+# /work in the environment is /data/work on the main system.
+
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+CONF=/etc/oraspi-dev.conf
+PART=/dev/mmcblk0p4
+DATA=/data
+R=$DATA/alpine
+WORK=$DATA/work
+# Holds the checksum of the settings the environment was made with.
+STAMP=$R/.oraspi-dev
+LOCK=/run/oraspi-dev.lock
+
+. $CONF
+
+die() {
+    echo "dev: $*" >&2
+    exit 1
+}
+
+mounted() {
+    grep -q " $1 " /proc/mounts
+}
+
+conf_sum() {
+    sha256sum < $CONF | cut -d' ' -f1
+}
+
+ready() {
+    mounted $DATA && [ -f $STAMP ] && [ "$(cat $STAMP)" = "$(conf_sum)" ]
+}
+
+# Mount /data. On a new card, make partition 4 over the free space first. A
+# file system is made only on a partition that was made here, and one with
+# our label is kept: flashing the card again keeps /data.
+data_mount() {
+    if mounted $DATA; then return 0; fi
+    new=
+    if [ ! -e /sys/class/block/${PART#/dev/} ]; then
+        oraspi-datapart
+        new=1
+    fi
+    i=0
+    while [ ! -b $PART ]; do
+        [ $i -lt 5 ] || die "$PART did not appear"
+        i=$((i + 1))
+        sleep 1
+    done
+    info=$(blkid $PART || true)
+    case "$new:$info" in
+    *'LABEL="data"'*'TYPE="ext4"'*) ;;
+    1:*)
+        echo "Making the /data file system on the free space of the card."
+        mkfs.ext4 -q -F -L data -m 0 $PART < /dev/null
+        ;;
+    *'TYPE="ext4"'*) ;;
+    *) die "$PART has no ext4 file system. To erase it: mkfs.ext4 -L data $PART" ;;
+    esac
+    mount -t ext4 -o noatime $PART $DATA
+}
+
+bind() {
+    mounted $R/$2 || mount -o bind $1 $R/$2
+}
+
+binds() {
+    mounted $R/proc || mount -t proc proc $R/proc
+    mounted $R/sys || mount -t sysfs sysfs $R/sys
+    bind /dev dev
+    bind /dev/pts dev/pts
+    bind $WORK work
+    # The network settings of the main system. Missing before the first lease.
+    cp /etc/resolv.conf /etc/hosts /etc/hostname $R/etc/ 2> /dev/null || true
+}
+
+unbind() {
+    for d in work dev/pts dev sys proc; do
+        if mounted $R/$d; then umount $R/$d; fi
+    done
+    if grep -q " $R/" /proc/mounts; then die "something is still mounted in $R"; fi
+}
+
+env_vars() {
+    export HOME=/root
+    export PATH=/work/env/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    export VIRTUAL_ENV=/work/env
+    # Alpine does not know every terminal name (nano needs one it knows).
+    TERM=${TERM:-dumb}
+    [ -e "$R/etc/terminfo/$(printf %.1s "$TERM")/$TERM" ] || TERM=xterm-256color
+    export TERM
+}
+
+setup() {
+    mkdir -p $WORK
+    if [ ! -x $R/bin/busybox ]; then
+        echo "Fetching Alpine Linux $ALPINE_VERSION."
+        f=$DATA/alpine.tar.gz
+        rm -rf $R.new
+        mkdir $R.new
+        curl -fsSL -o $f "https://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION%.*}/releases/armhf/alpine-minirootfs-$ALPINE_VERSION-armhf.tar.gz"
+        [ "$(sha256sum < $f | cut -d' ' -f1)" = "$ALPINE_SHA256" ] || die "the Alpine file is damaged or not the one in $CONF"
+        tar -xzf $f -C $R.new
+        rm $f
+        mkdir -p $R.new/work
+        mv $R.new $R
+    fi
+    binds
+    env_vars
+    echo "Installing the packages. The first time takes several minutes."
+    # shellcheck disable=SC2086 # the settings hold lists of names
+    chroot $R apk add -q --no-cache $APK_PACKAGES
+    [ -f $WORK/env/pyvenv.cfg ] || chroot $R python3 -m venv /work/env
+    if [ -n "$PIP_PACKAGES" ]; then
+        # shellcheck disable=SC2086
+        chroot $R /work/env/bin/pip install -q --disable-pip-version-check $PIP_PACKAGES
+    fi
+    conf_sum > $STAMP
+    sync
+    echo "The development environment is ready."
+}
+
+# One setup at a time: the one started at boot may still run.
+locked_setup() {
+    exec 9> $LOCK
+    if ! flock -n 9; then
+        echo "dev: the setup is running. Waiting for it." >&2
+        flock 9
+    fi
+    data_mount
+    if ! ready; then setup; fi
+    exec 9>&-
+}
+
+cmd_status() {
+    if ! mounted $DATA; then
+        echo "Data: /data is not mounted"
+        return
+    fi
+    echo "Data: $(df -h $DATA | awk 'NR == 2 { print $4 " free of " $2 }')"
+    if ready; then
+        echo "Environment: ready, Alpine Linux $(cat $R/etc/alpine-release)"
+    elif [ -f $STAMP ]; then
+        echo "Environment: made with other settings. \"dev setup\" brings it up to date."
+    else
+        echo "Environment: not ready. \"dev setup\" makes it."
+    fi
+}
+
+cmd_reset() {
+    exec 9> $LOCK
+    flock -n 9 || die "the setup is running"
+    data_mount
+    unbind
+    rm -rf $R $R.new $WORK/env
+    exec 9>&-
+    locked_setup
+}
+
+case "${1:-}" in
+setup)
+    ready || locked_setup
+    ;;
+status)
+    cmd_status
+    ;;
+reset)
+    cmd_reset
+    ;;
+*)
+    ready || locked_setup
+    binds
+    env_vars
+    export PS1='(dev) \w # '
+    [ $# -gt 0 ] || set -- /bin/sh
+    exec chroot $R /bin/sh -c 'cd /work && exec "$@"' sh "$@"
+    ;;
+esac

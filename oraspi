@@ -1,6 +1,6 @@
 #!/bin/sh
 # oraspi command line for Linux and macOS. Every command runs in the build
-# container, except "ssh" and "ota", which talk to the running board.
+# container, except "ssh", "dev" and "ota", which talk to the running board.
 # Run "./oraspi help" for the list of commands.
 set -e
 cd "$(dirname "$0")"
@@ -10,6 +10,11 @@ case "${1:-}" in
 ssh)
     shift
     exec ssh "root@$BOARD" "$@"
+    ;;
+dev)
+    shift
+    # -t: a terminal, for the shell and for editors.
+    exec ssh -t "root@$BOARD" dev "$@"
     ;;
 ota)
     shift

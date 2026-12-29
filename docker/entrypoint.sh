@@ -34,6 +34,7 @@ Commands (run in the build container):
 
 On your computer, without the container:
   ssh         Log in to the board
+  dev         Open the development environment on the board (gcc, python3)
   ota         Send the last build to the board (--status, --rollback)
 
 The board is pizero.local. Set ORASPI_BOARD to use another name or address.
