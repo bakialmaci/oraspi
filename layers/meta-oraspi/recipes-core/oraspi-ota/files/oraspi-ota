@@ -287,8 +287,11 @@ cmd_install() {
     for k in /etc/dropbear/*_host_key; do
         if [ -f "$k" ]; then cp -p "$k" mnt/etc/dropbear/; fi
     done
-    # And the Wi-Fi channel of the last connection (see oraspi-network).
-    if [ -f /etc/wpa_supplicant/last-freq ]; then cp -p /etc/wpa_supplicant/last-freq mnt/etc/wpa_supplicant/; fi
+    # And the Wi-Fi channel and the address of the last connection, for a
+    # fast start (see oraspi-network).
+    for f in /etc/wpa_supplicant/last-freq /etc/wpa_supplicant/last-lease; do
+        if [ -f $f ]; then cp -p $f mnt/etc/wpa_supplicant/; fi
+    done
     umount mnt
     echo "Root file system: $((rsize / 1048576)) MiB written to $tpart and checked in $(($(uptime_s) - t)) s."
 

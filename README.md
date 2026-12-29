@@ -60,7 +60,7 @@ needs only Docker, a POSIX shell and OpenSSH.
 |---|---|
 | Base | Yocto 6.0 "wrynose" LTS and meta-raspberrypi, pinned in [layers.conf](layers.conf). Machine `raspberrypi0-wifi`, tuned for ARM1176JZF-S with hardware floating point. |
 | Init | busybox init with mdev. No systemd, no udev. |
-| Speed | The SSH server and Wi-Fi start first: the network is up about 3.5 s after the kernel starts. `performance` CPU governor (always 1 GHz), LZ4 kernel without tracing, no splash, no boot delay, quiet kernel, 16 MB for the GPU, one device tree. The last Wi-Fi channel is tried first. |
+| Speed | The SSH server and Wi-Fi start first: the board answers about 5.5 s after a reset (2.6 s of that is the Raspberry Pi firmware). `performance` CPU governor (always 1 GHz), LZ4 kernel without tracing, no splash, no boot delay, quiet kernel, 16 MB for the GPU, one device tree. The last Wi-Fi channel is tried first, and the board takes the address of its last DHCP lease at once, while DHCP goes on. |
 | USB | Off: the host driver takes 0.9 s of every boot. To use the USB port, remove `CONFIG_USB_DWCOTG` from `fast.cfg`. |
 | Network | wpa_supplicant, DHCP (udhcpc), IPv6, ntpd. Wi-Fi power save is off, so SSH reacts at once. `oraspi-names` answers for `pizero.local`. |
 | SSH | dropbear. Key login only, or also the password of root when `ORASPI_ROOT_PASSWORD` is set in `.env`. |

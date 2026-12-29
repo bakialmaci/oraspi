@@ -1,11 +1,41 @@
 #!/bin/sh
-# udhcpc hook. On a new lease: show the address on the serial console and
-# start time sync (the Pi has no RTC and TLS needs a correct clock).
+# udhcpc hook, after the default script (50default).
+#
+# Fast start: a DHCP server takes one to three seconds to hand out an address,
+# and the Wi-Fi link is up in half a second. So at boot the board takes the
+# address of its last lease at once and is reachable, while DHCP goes on. It
+# gives the address up if another device answers for it, or if the new lease
+# has another address.
+#
+# On a new lease: show the address on the serial console and start time sync
+# (the Pi has no RTC and TLS needs a correct clock).
+
+# "ADDRESS PREFIX ROUTER" of the last lease. Updates keep it (oraspi-ota).
+LEASE=/etc/wpa_supplicant/last-lease
+# The address taken at boot. The file is there once the boot is over.
+EARLY=/run/oraspi-early-ip
 
 case "$1" in
+deconfig)
+    # Only the first time: later, deconfig means the lease was lost.
+    if [ ! -e $EARLY ] && [ -s $LEASE ]; then
+        read -r ip mask router < $LEASE
+        echo "$ip/$mask" > $EARLY
+        ip addr add dev $interface local $ip/$mask broadcast +
+        ip route add default via $router dev $interface metric 10
+        echo "oraspi: $interface $ip (last lease)" > /dev/console
+        (arping -D -q -c 2 -w 1 -I $interface $ip || ip addr del $ip/$mask dev $interface) > /dev/null 2>&1 &
+    fi
+    [ -e $EARLY ] || : > $EARLY
+    ;;
 bound)
+    early=$(cat $EARLY 2> /dev/null)
+    if [ -n "$early" ] && [ "$early" != "$ip/$mask" ]; then ip addr del $early dev $interface 2> /dev/null; fi
+    : > $EARLY
     echo "oraspi: $interface $ip" > /dev/console
     pidof ntpd > /dev/null || ntpd -p pool.ntp.org
+    lease="$ip $mask ${router%% *}"
+    [ "$(cat $LEASE 2> /dev/null)" = "$lease" ] || echo "$lease" > $LEASE
     ;;
 renew)
     pidof ntpd > /dev/null || ntpd -p pool.ntp.org
