@@ -21,35 +21,6 @@ die() {
     exit 1
 }
 
-usage() {
-    cat << 'EOF'
-Usage: oraspi <command>
-
-  menu        Every setting of the image in one place: Wi-Fi, SSH, the root
-              password, the function of each header pin, and the features
-              (Bluetooth, USB) with what each costs. Saved in .env.
-  build       Build the image and the update file in out/. Opens the menu the
-              first time.
-  flash       Write the image to an SD card in this computer, for a new card.
-              Asks which card if there are several, and asks before erasing.
-  ota         Send the build to the board. Builds first if something changed.
-              --status shows the systems, --rollback goes back.
-  ssh         Log in to the board
-  dev         Open the development environment on the board (gcc, python3)
-  board       Search the local network for the board again
-  format      Make the project folder as it is on GitHub again: removes .env,
-              the builds and every local change. Asks first. With --all it
-              also removes the build container and its data.
-  shell       Open a shell in the build environment (bitbake, devtool)
-  clean       Remove the build output, keep downloads and the sstate cache
-  help        Show this help
-
-The board is found on the local network. With several boards you choose one.
-Set ORASPI_BOARD to use a name or address directly.
-
-EOF
-}
-
 check_mounts() {
     [ -f "$SRC/layers.conf" ] || die "The project folder is not mounted at $SRC."
     [ -w "$WORK" ] || die "$WORK is not writable. Remove the volume: docker volume rm oraspi-work"
@@ -133,10 +104,10 @@ cmd_clean() {
     echo "Removed the build output. Downloads and the sstate cache are kept."
 }
 
-case "${1:-help}" in
+# The "oraspi" script of the project folder starts these, and has the help.
+case "${1:-}" in
 build) check_mounts; cmd_build ;;
 shell) check_mounts; cmd_shell ;;
 clean) check_mounts; cmd_clean ;;
-help | -h | --help) usage ;;
-*) usage; exit 1 ;;
+*) die "The build container runs build, shell and clean only. See: ./oraspi help" ;;
 esac

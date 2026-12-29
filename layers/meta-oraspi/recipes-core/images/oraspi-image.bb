@@ -91,6 +91,7 @@ IMAGE_INSTALL = " \
     oraspi-ota \
     oraspi-names \
     oraspi-dev \
+    oraspi-sdk \
 "
 
 # Stop the build if a file the board needs to boot and to be reached is missing.
@@ -99,7 +100,8 @@ oraspi_check_rootfs() {
     for f in /sbin/init /etc/inittab /etc/init.d/oraspi-network /usr/sbin/wpa_supplicant /usr/sbin/dropbear \
              /usr/sbin/oraspi-ota /usr/sbin/oraspi-tryboot /etc/init.d/oraspi-ota \
              /usr/sbin/oraspi-names /usr/bin/dev /usr/sbin/oraspi-datapart /sbin/mkfs.ext4 \
-             /usr/share/pizero/pizero.c /etc/oraspi-features.conf; do
+             /usr/bin/pins /usr/share/oraspi/sdk/oraspi.h /usr/share/oraspi/sdk/oraspi.py \
+             /etc/oraspi-features.conf; do
         p=${IMAGE_ROOTFS}$f
         # Follow a link inside the image. Links can be absolute.
         if [ -L "$p" ]; then
@@ -109,6 +111,6 @@ oraspi_check_rootfs() {
             *) p=$(dirname "$p")/$t ;;
             esac
         fi
-        [ -f "$p" ] || bbfatal "The image has no $f: the board would not boot, not be reachable, not take updates or not make /data."
+        [ -f "$p" ] || bbfatal "The image has no $f: the board would not boot, not be reachable, not take updates, not make /data or have no library."
     done
 }

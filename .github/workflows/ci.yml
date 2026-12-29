@@ -1,0 +1,18 @@
+# Runs the tests of the project. They need no board and no Docker: the
+# library is tested on a file in the place of the chip, and the settings
+# menu through a terminal of its own.
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the shells and compilers the tests use
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends busybox-static dash shellcheck gcc g++ gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+      - name: Run the tests
+        run: tests/run.sh

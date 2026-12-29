@@ -3,8 +3,9 @@
 # file. On Windows, oraspi.cmd runs it with the sh of Git for Windows. "menu"
 # holds every setting of the image and saves them in .env. "build" runs in the
 # build container and opens the menu when settings are missing. "ssh", "dev",
-# "ota" and "board" talk to the running board and find it on the local network.
-# Run "./oraspi help" for the list of commands.
+# "pins", "ota" and "board" talk to the running board and find it on the local
+# network. Run "./oraspi help" for the list of commands.
+# shellcheck disable=SC2034,SC2154 # many variables are set and read by name, with eval
 set -e
 cd "$(dirname "$0")"
 
@@ -16,13 +17,172 @@ OTA=out/oraspi-$MACHINE.ota
 STAMP=out/.oraspi-$MACHINE.stamp
 # The board found last time.
 SAVED=.oraspi-board
-# A new board is trusted on the first login, without a question.
-SSH_OPTS=${ORASPI_SSH_OPTS:--o StrictHostKeyChecking=accept-new}
-export ORASPI_SSH_OPTS="$SSH_OPTS"
+OS=$(uname -s)
+
+# A new board is trusted on the first login, without a question, and SSH
+# prints errors only. One connection to the board stays open for a minute and
+# is shared, so the next command starts with no new login. A connection that
+# is silent for 15 s ends. Git for Windows cannot share one. ORASPI_SSH_OPTS
+# takes the place of all this.
+SHARE=
+SSH_OPTS="-o StrictHostKeyChecking=accept-new -o LogLevel=ERROR -o ServerAliveInterval=5 -o ServerAliveCountMax=3"
+case "$OS:${#HOME}" in
+MINGW* | MSYS*) ;;
+# The path of the socket has a limit of about 100 characters, and ssh fails over it.
+*:? | *:[12]? | *:30)
+    SHARE=1
+    SSH_OPTS="$SSH_OPTS -o ControlMaster=auto -o ControlPath=~/.ssh/oraspi-%C -o ControlPersist=60"
+    ;;
+esac
+if [ -n "${ORASPI_SSH_OPTS:-}" ]; then
+    SHARE=
+    SSH_OPTS=$ORASPI_SSH_OPTS
+fi
+
+# ---- The look of the output ----
+# Colours and line drawing are for a terminal only. NO_COLOR turns the colours
+# off. ORASPI_ASCII=1 draws with plain characters, as a locale that is not
+# UTF-8 does by itself.
+
+NL='
+'
+
+ui_init() {
+    [ -z "${E:-}" ] || return 0
+    # The escape character, the Enter key, and the drawing characters as UTF-8:
+    # lines and corners, round corners, a joint, and the dots.
+    eval "$(printf 'E="\033" CR="\r" u_h="\342\224\200" u_v="\342\224\202" u_tl="\342\224\214" u_tr="\342\224\220" u_bl="\342\224\224" u_br="\342\224\230" u_rtl="\342\225\255" u_rtr="\342\225\256" u_rbl="\342\225\260" u_rbr="\342\225\257" u_tee="\342\224\264" u_on="\342\227\217" u_off="\342\227\213" u_p1="\342\226\240" u_sel="\342\200\272"')"
+    EL="${E}[K"
+
+    utf=1
+    case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+    *UTF-8* | *utf8* | *UTF8* | *utf-8*) ;;
+    *) case "$OS" in MINGW* | MSYS*) ;; *) utf= ;; esac ;;
+    esac
+    case "${ORASPI_ASCII:-}" in
+    1) utf= ;;
+    0) utf=1 ;;
+    esac
+    if [ -n "$utf" ]; then
+        g_h=$u_h g_v=$u_v g_tl=$u_tl g_tr=$u_tr g_bl=$u_bl g_br=$u_br g_tee=$u_tee
+        g_rtl=$u_rtl g_rtr=$u_rtr g_rbl=$u_rbl g_rbr=$u_rbr
+        g_on=$u_on g_off=$u_off g_p1=$u_p1 g_sel=$u_sel
+        # The fonts of the Windows console have no round corners.
+        case "$OS" in MINGW* | MSYS*) g_rtl=$u_tl g_rtr=$u_tr g_rbl=$u_bl g_rbr=$u_br ;; esac
+    else
+        g_h=- g_v='|' g_tl=+ g_tr=+ g_bl=+ g_br=+ g_tee=+ g_rtl=+ g_rtr=+ g_rbl=+ g_rbr=+
+        g_on=@ g_off=o g_p1='#' g_sel='>'
+    fi
+
+    c_r='' c_b='' c_d='' c_rev='' c_acc='' c_ok='' c_bad='' c_warn='' c_board='' c_part=''
+    c_i2c='' c_spi='' c_uart='' c_w1='' c_set='' c_5v='' c_3v3='' c_gnd=''
+    case "${TERM:-dumb}" in dumb) return 0 ;; esac
+    c_r="${E}[0m" c_b="${E}[1m" c_d="${E}[2m" c_rev="${E}[7m"
+    [ -z "${NO_COLOR:-}" ] || return 0
+    # Colours of the 256 colour table that read well on dark and on light.
+    c_acc="${E}[38;5;161m" c_ok="${E}[38;5;71m" c_bad="${E}[38;5;167m" c_warn="${E}[38;5;172m"
+    c_board="${E}[38;5;71m" c_part="${E}[38;5;245m"
+    c_i2c="${E}[38;5;68m" c_spi="${E}[38;5;134m" c_uart="${E}[38;5;71m" c_w1="${E}[38;5;37m" c_set="${E}[38;5;178m"
+    c_5v="${E}[38;5;167m" c_3v3="${E}[38;5;172m" c_gnd="${E}[38;5;244m"
+}
 
 die() {
-    echo "error: $*" >&2
+    [ ! -t 2 ] || ui_init
+    echo "${c_bad:-}error:${c_r:-} $*" >&2
     exit 1
+}
+
+usage() {
+    [ ! -t 1 ] || ui_init
+    b=${c_b:-} d=${c_d:-} r=${c_r:-}
+    cat << EOF
+${c_acc:-}${b}oraspi$r  minimal Yocto Linux for the Raspberry Pi Zero W
+
+${d}Set up$r
+  ${b}menu$r      Every setting in one place, with the board on the screen: Wi-Fi,
+            SSH, the function of each header pin, and the features.
+  ${b}build$r     Build the image and the update file in out/. Opens the menu the
+            first time.
+  ${b}flash$r     Write the image to an SD card in this computer, for a new card.
+            Asks which card if there are several, and asks before erasing.
+
+${d}Work with the board$r
+  ${b}ota$r       Send the build to the board. Builds first if something changed.
+            --status shows the systems, --rollback goes back.
+  ${b}ssh$r       Log in to the board, or run a command: ./oraspi ssh uptime
+  ${b}dev$r       The development environment on the board (gcc, python3, pip):
+            a shell, or a command: ./oraspi dev python3 app.py
+  ${b}pins$r      The header of the running board: the function and the level of
+            each pin. "pins watch" is live, "pins help" lists the rest.
+  ${b}board$r     Search the local network for the board again.
+
+${d}Build system$r
+  ${b}shell$r     Open a shell in the build environment (bitbake, devtool).
+  ${b}clean$r     Remove the build output, keep downloads and the sstate cache.
+  ${b}format$r    Make the project folder as it is on GitHub again: removes .env,
+            the builds and every local change. Asks first. With --all it
+            also removes the build container and its data.
+
+The board is found on the local network. With several boards you choose one.
+ORASPI_BOARD=ADDRESS uses a board directly. NO_COLOR=1 turns the colours off,
+and ORASPI_ASCII=1 draws with plain characters.
+EOF
+}
+
+# ---- Keys ----
+
+# Keys come one at a time and are not shown, until tty_restore. tty_end is
+# written to the terminal then.
+tty_raw() {
+    kbuf=
+    tty_old=$(stty -g < /dev/tty)
+    trap tty_restore EXIT
+    trap 'exit 130' HUP INT TERM
+    # A read ends after 0.2 s with no key, so a change of the window is seen.
+    stty -icanon -echo -icrnl min 0 time 2 < /dev/tty
+}
+
+tty_restore() {
+    [ -n "${tty_old:-}" ] || return 0
+    stty "$tty_old" < /dev/tty
+    tty_old=
+    printf '%s' "$tty_end" > /dev/tty
+    trap - EXIT HUP INT TERM
+}
+
+# One key in k: up, down, left, right, enter, space, esc, or the character.
+# "none" when no key came. Keys that came together wait in kbuf: none is lost
+# when a key is held down.
+read_key() {
+    if [ -z "$kbuf" ]; then
+        kbuf=$(dd bs=64 count=1 2> /dev/null < /dev/tty) || kbuf=
+        # Esc alone, or an arrow key whose other characters come a moment later.
+        if [ "$kbuf" = "$E" ]; then kbuf=$E$(dd bs=64 count=1 2> /dev/null < /dev/tty) || kbuf=$E; fi
+    fi
+    case "$kbuf" in
+    '')
+        k=none
+        return
+        ;;
+    "${E}[A"* | "${E}OA"*) k=up ;;
+    "${E}[B"* | "${E}OB"*) k=down ;;
+    "${E}[C"* | "${E}OC"*) k=right ;;
+    "${E}[D"* | "${E}OD"*) k=left ;;
+    # A key that has no use here, with all that came after it.
+    "${E}["* | "${E}O"*)
+        k=other
+        kbuf=
+        return
+        ;;
+    "$E"*) k=esc ;;
+    "$CR"*) k=enter ;;
+    ' '*) k=space ;;
+    *) k=${kbuf%"${kbuf#?}"} ;;
+    esac
+    case "$k" in
+    up | down | left | right) kbuf=${kbuf#???} ;;
+    *) kbuf=${kbuf#?} ;;
+    esac
 }
 
 # ---- The build container ----
@@ -32,7 +192,7 @@ container() {
     # On Linux the container user takes the host IDs, so out/ and .env stay yours.
     build_args=
     src=$PWD
-    case "$(uname -s)" in
+    case "$OS" in
     Linux) build_args="--build-arg UID=$(id -u) --build-arg GID=$(id -g)" ;;
     # Git for Windows: Docker needs the Windows path, as it is.
     MINGW* | MSYS*)
@@ -63,15 +223,38 @@ env_ready() {
 FEATURES=layers/meta-oraspi/recipes-connectivity/oraspi-config/files/oraspi-features.conf
 # The 40 header positions: a GPIO number or a power pin.
 HEADER="3V3 5V 2 5V 3 GND 4 14 GND 15 17 18 27 GND 22 23 3V3 24 10 GND 9 25 11 8 GND 7 0 1 5 GND 6 12 13 GND 19 16 26 20 GND 21"
+# The width of a screen: the board and two columns before it.
+W=74
 
-env_get() {
-    sed -n "s/^$1=//p" .env 2> /dev/null | tail -n 1
-}
-
-# A field of a line of the feature table. $1: name, $2: field number.
-feature_field() {
-    awk -F'|' -v n="$1" -v f="$2" '$1 == n { print $f }' $FEATURES
-}
+# ALT0 to ALT5 of each GPIO, from table 6-31 of the BCM2835 datasheet.
+alt_0="SDA0 SA5 - - - -"
+alt_1="SCL0 SA4 - - - -"
+alt_2="SDA1 SA3 - - - -"
+alt_3="SCL1 SA2 - - - -"
+alt_4="GPCLK0 SA1 - - - ARM_TDI"
+alt_5="GPCLK1 SA0 - - - ARM_TDO"
+alt_6="GPCLK2 SOE_N - - - ARM_RTCK"
+alt_7="SPI0_CE1_N SWE_N - - - -"
+alt_8="SPI0_CE0_N SD0 - - - -"
+alt_9="SPI0_MISO SD1 - - - -"
+alt_10="SPI0_MOSI SD2 - - - -"
+alt_11="SPI0_SCLK SD3 - - - -"
+alt_12="PWM0 SD4 - - - ARM_TMS"
+alt_13="PWM1 SD5 - - - ARM_TCK"
+alt_14="TXD0 SD6 - - - TXD1"
+alt_15="RXD0 SD7 - - - RXD1"
+alt_16="- SD8 - CTS0 SPI1_CE2_N CTS1"
+alt_17="- SD9 - RTS0 SPI1_CE1_N RTS1"
+alt_18="PCM_CLK SD10 - BSCSL_SDA SPI1_CE0_N PWM0"
+alt_19="PCM_FS SD11 - BSCSL_SCL SPI1_MISO PWM1"
+alt_20="PCM_DIN SD12 - BSCSL_MISO SPI1_MOSI GPCLK0"
+alt_21="PCM_DOUT SD13 - BSCSL_CE_N SPI1_SCLK GPCLK1"
+alt_22="- SD14 - SD1_CLK ARM_TRST -"
+alt_23="- SD15 - SD1_CMD ARM_RTCK -"
+alt_24="- SD16 - SD1_DAT0 ARM_TDO -"
+alt_25="- SD17 - SD1_DAT1 ARM_TCK -"
+alt_26="- - - SD1_DAT2 ARM_TDI -"
+alt_27="- - - SD1_DAT3 ARM_TMS -"
 
 # The SSH key of this computer. Makes one when there is none.
 default_key() {
@@ -91,78 +274,99 @@ default_key() {
 # The settings from .env. What is missing comes from this computer (its SSH
 # key and the Wi-Fi network it is on) and from the feature table.
 menu_load() {
-    m_ssid=$(env_get ORASPI_WIFI_SSID)
-    m_psk=$(env_get ORASPI_WIFI_PSK)
-    m_country=$(env_get ORASPI_WIFI_COUNTRY)
-    m_key=$(env_get ORASPI_SSH_AUTHORIZED_KEY)
-    m_password=$(env_get ORASPI_ROOT_PASSWORD)
-    m_ssh=$(env_get ORASPI_SSH)
+    m_ssid='' m_psk='' m_country='' m_key='' m_password='' m_ssh=''
+    pins='' on='' has_pins='' has_feats=''
+    if [ -f .env ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            line=${line%"$CR"}
+            case "$line" in
+            ORASPI_WIFI_SSID=*) m_ssid=${line#*=} ;;
+            ORASPI_WIFI_PSK=*) m_psk=${line#*=} ;;
+            ORASPI_WIFI_COUNTRY=*) m_country=${line#*=} ;;
+            ORASPI_SSH_AUTHORIZED_KEY=*) m_key=${line#*=} ;;
+            ORASPI_ROOT_PASSWORD=*) m_password=${line#*=} ;;
+            ORASPI_SSH=*) m_ssh=${line#*=} ;;
+            ORASPI_PINS=*) pins=${line#*=} has_pins=1 ;;
+            ORASPI_FEATURES=*) on=${line#*=} has_feats=1 ;;
+            esac
+        done < .env
+    fi
+    # Not saved yet when .env is not complete.
+    m_new=
+    if [ -z "$m_ssid" ] || [ -z "$m_psk" ] || [ -z "$m_key" ]; then m_new=1; fi
     if [ -z "$m_ssid" ]; then m_ssid=$(nmcli -t -f active,ssid dev wifi 2> /dev/null | sed -n 's/^yes://p' | head -n 1); fi
     if [ -z "$m_country" ]; then m_country=NL; fi
     if [ -z "$m_key" ]; then m_key=$(default_key); fi
     if [ "$m_ssh" != off ]; then m_ssh=on; fi
+
+    # The feature table: the text, the cost and the memory in kB of each name.
+    m_feats=
+    while IFS='|' read -r name kind text cost rest; do
+        case "$kind" in
+        map) if [ -z "$has_pins" ]; then pins=$text; fi ;;
+        on | off | pin)
+            kb=0
+            case "$cost" in [0-9]*" kB"*) kb=${cost%% *} ;; esac
+            eval "ft_text_$name=\$text ft_cost_$name=\$cost ft_kb_$name=$kb"
+            if [ "$kind" != pin ]; then
+                m_feats="$m_feats $name"
+                if [ -z "$has_feats" ] && [ "$kind" = on ]; then on="$on $name"; fi
+            fi
+            ;;
+        esac
+    done < $FEATURES
 
     p=0
     while [ $p -le 27 ]; do
         eval "pin_$p=gpio"
         p=$((p + 1))
     done
-    if grep -q '^ORASPI_PINS=' .env 2> /dev/null; then
-        pins=$(env_get ORASPI_PINS)
-    else
-        pins=$(feature_field pins 3)
-    fi
     for item in $pins; do
         v=${item#*=}
         case "$item" in
-        [0-9]=* | [12][0-9]=*) eval "pin_${item%%=*}=\$v" ;;
+        [0-9]=* | [12][0-9]=*)
+            case "$v" in
+            i2c | spi | console | uart | w1 | gpio | up | down | low | high) eval "pin_${item%%=*}=\$v" ;;
+            esac
+            ;;
         esac
     done
-
-    m_feats=$(awk -F'|' '$2 == "on" || $2 == "off" { print $1 }' $FEATURES)
-    if grep -q '^ORASPI_FEATURES=' .env 2> /dev/null; then
-        on=" $(env_get ORASPI_FEATURES) "
-    else
-        on=" $(awk -F'|' '$2 == "on" { printf "%s ", $1 }' $FEATURES)"
-    fi
     for f in $m_feats; do
-        case "$on" in
+        case " $on " in
         *" $f "*) eval "feat_$f=on" ;;
         *) eval "feat_$f=off" ;;
         esac
     done
-    m_rows="ssid psk country ssh key password pins $m_feats"
+    m_rows="ssid psk country ssh key password pins$m_feats"
+    # shellcheck disable=SC2086 # a list of names
+    set -- $m_rows
+    m_count=$#
 }
 
-# Empty when the settings can be saved, or what is wrong with them.
-menu_problem() {
-    if [ -z "$m_ssid" ]; then
-        echo "The Wi-Fi name is empty."
-    elif [ ${#m_psk} -lt 8 ] || [ ${#m_psk} -gt 63 ]; then
-        echo "The Wi-Fi password must be 8 to 63 characters."
-    else
-        case "$m_country" in
-        [A-Za-z][A-Za-z]) ;;
-        *)
-            echo "The country code must be two letters."
-            return
-            ;;
-        esac
-        case "$m_key" in
-        "ssh-ed25519 "* | "ssh-rsa "* | "ecdsa-sha2-"*) ;;
-        *)
-            echo "The SSH key is not a public key line."
-            return
-            ;;
-        esac
+# What is wrong with a row of the main screen, in prob. Empty when it is fine.
+menu_row_problem() {
+    prob=
+    case "$1" in
+    ssid)
+        if [ -z "$m_ssid" ]; then prob="needed"; elif [ ${#m_ssid} -gt 32 ]; then prob="32 characters at most"; fi
+        ;;
+    psk)
+        if [ ${#m_psk} -lt 8 ] || [ ${#m_psk} -gt 63 ]; then prob="needs 8 to 63 characters"; fi
+        ;;
+    country)
+        case "$m_country" in [A-Za-z][A-Za-z]) ;; *) prob="must be two letters" ;; esac
+        ;;
+    key)
+        case "$m_key" in "ssh-ed25519 "* | "ssh-rsa "* | "ecdsa-sha2-"*) ;; *) prob="not a public key line" ;; esac
+        ;;
+    password)
         case "$m_password" in
+        *:*) prob="must not have a ':'" ;;
         '' | ????????*) ;;
-        *) echo "The root password must be 8 characters or more." ;;
+        *) prob="needs 8 characters or more" ;;
         esac
-        case "$m_password" in
-        *:*) echo "The root password must not have a ':'." ;;
-        esac
-    fi
+        ;;
+    esac
 }
 
 # Other lines of .env stay as they are.
@@ -186,38 +390,224 @@ menu_save() {
             printf '%s\n' "ORASPI_WIFI_SSID=$m_ssid" "ORASPI_WIFI_PSK=$m_psk" "ORASPI_WIFI_COUNTRY=$m_country" \
                 "ORASPI_SSH_AUTHORIZED_KEY=$m_key" "ORASPI_ROOT_PASSWORD=$m_password" "ORASPI_SSH=$m_ssh" \
                 "ORASPI_PINS=${pins% }" "ORASPI_FEATURES=${feats% }"
-        } > .env.new
-        mv .env.new .env
+        } > .env.new && mv .env.new .env
     )
 }
 
-# One key in k: up, down, left, right, enter, space, or the character.
-menu_key() {
-    k=$(dd bs=1 count=1 2> /dev/null < /dev/tty)
-    if [ "$k" = "$m_esc" ]; then
-        k=$(dd bs=1 count=2 2> /dev/null < /dev/tty)
-        case "$k" in
-        '[A') k=up ;;
-        '[B') k=down ;;
-        '[C') k=right ;;
-        '[D') k=left ;;
-        *) k=esc ;;
-        esac
-        return
+# Every setting as one text, in state: it shows when something changed.
+menu_state() {
+    state="$m_ssid|$m_psk|$m_country|$m_key|$m_password|$m_ssh"
+    p=0
+    while [ $p -le 27 ]; do
+        eval "state=\"\$state|\$pin_$p\""
+        p=$((p + 1))
+    done
+    for f in $m_feats; do
+        eval "state=\"\$state|\$feat_$f\""
+    done
+}
+
+# ---- Drawing a screen ----
+# A screen is put together in F and written at once, over the one before: no
+# flicker. Each line ends with EL, which clears what is left of the old line.
+
+tty_size() {
+    # shellcheck disable=SC2046 # two numbers
+    set -- $(stty size < /dev/tty 2> /dev/null)
+    rows=${1:-24} cols=${2:-80}
+    # A terminal that does not know its size says 0.
+    if [ "$rows" -eq 0 ] || [ "$cols" -eq 0 ]; then rows=24 cols=80; fi
+}
+
+frame_begin() {
+    F="${E}[?2026h${E}[H"
+    if [ -n "$m_clear" ]; then
+        F="$F${E}[2J"
+        m_clear=
     fi
-    case "$k" in
-    '') k=enter ;;
-    ' ') k=space ;;
+    F="$F  $c_acc${c_b}oraspi$c_r  $c_d$1$c_r"
+    if [ -n "$m_new" ] || [ "$state" != "$m_state0" ]; then F="$F   $c_warn$g_on not saved$c_r"; fi
+    F="$F$EL${E}[$((W - 18))G${c_d}Raspberry Pi Zero W$c_r$EL$NL$EL$NL"
+}
+
+# The end of a screen: the note, and the keys at the bottom line as pairs of
+# a key and what it does.
+frame_end() {
+    F="$F${E}[J"
+    if [ -n "$note" ]; then F="$F${E}[$((rows - 1));1H  $c_warn$note$c_r"; fi
+    F="$F${E}[${rows};1H  "
+    while [ $# -gt 1 ]; do
+        F="$F$c_b$1$c_r $c_d$2$c_r   "
+        shift 2
+    done
+    printf '%s' "$F$EL${E}[?2026l" > /dev/tty
+}
+
+# In the place of a screen that does not fit. $1 x $2: the size it needs.
+frame_small() {
+    m_small=1
+    printf '%s' "${E}[H${E}[J  The window is too small.$NL  This screen needs $1 x $2.$NL  Make it larger, or press q." > /dev/tty
+}
+
+# Add a text to the screen in lines of $2 columns at most, in the style $3.
+wrap() {
+    wline=
+    set -f
+    for w in $1; do
+        if [ -z "$wline" ]; then
+            wline=$w
+        elif [ $((${#wline} + ${#w} + 1)) -le "$2" ]; then
+            wline="$wline $w"
+        else
+            F="$F  $3$wline$c_r$EL$NL"
+            wline=$w
+        fi
+    done
+    set +f
+    F="$F  $3$wline$c_r$EL$NL"
+}
+
+# The lines of the board that never change, in art_top and art_1 to art_6:
+# the parts, drawn from a plan. In the plan "=" is a line, "[", "]", "{" and
+# "}" are corners, "@" is a mounting hole and "*" is the green LED.
+menu_art() {
+    h70=
+    n=0
+    while [ $n -lt 70 ]; do
+        h70="$h70$g_h"
+        n=$((n + 1))
+    done
+    art_top="$c_board$g_rtl$h70$g_rtr$c_r"
+    n=0
+    while IFS= read -r t; do
+        n=$((n + 1))
+        out='' last=none x=0
+        while [ -n "$t" ]; do
+            ch=${t%"${t#?}"}
+            t=${t#?}
+            x=$((x + 1))
+            st=$c_part
+            case "$ch" in
+            '=') g=$g_h ;;
+            '|') g=$g_v ;;
+            '[') g=$g_tl ;;
+            ']') g=$g_tr ;;
+            '{') g=$g_bl ;;
+            '}') g=$g_br ;;
+            '(') g=$g_rbl ;;
+            ')') g=$g_rbr ;;
+            '^') g=$g_tee ;;
+            '@') g=$g_off st=$c_board ;;
+            '*') g=$g_on st=$c_ok ;;
+            *) g=$ch ;;
+            esac
+            # The edge of the board: the first and the last column, and the last line.
+            if [ $x -eq 1 ] || [ $x -eq 72 ] || [ $n -eq 6 ]; then st=$c_board; fi
+            if [ "$ch" != ' ' ] && [ "$st" != "$last" ]; then
+                out="$out$c_r$st"
+                last=$st
+            fi
+            out="$out$g"
+        done
+        eval "art_$n=\$out\$c_r"
+    done << 'EOF'
+| [====]                                                       [====]  |
+| | SD |      [==========]    [========]                       |CSI |  |
+| |card|      | BCM2835  |    | Wi-Fi  |                       |    |  |
+| {====}      {==========}    {========}         ACT *         {====}  |
+| @      [ mini HDMI ]                 [ USB ]  [ PWR ]              @ |
+(========^===========^=================^=====^==^=====^================)
+EOF
+}
+
+# The colour of a pin function, in c.
+pin_color() {
+    case "$1" in
+    i2c) c=$c_i2c ;;
+    spi) c=$c_spi ;;
+    console | uart) c=$c_uart ;;
+    w1) c=$c_w1 ;;
+    up | down | low | high) c=$c_set ;;
+    *) c=$c_d ;;
     esac
 }
 
-# Ask for a line of text in answer. $2 = hidden: what is typed is not shown.
+# Add the board to the screen: seen from above, the header at the top and the
+# SD card at the left. Each pin has the colour of its function. $1: the
+# header position that is selected, or 0.
+menu_board() {
+    bsel=$1
+    b_lo='' b_do='' b_di='' b_li=''
+    pos=0
+    for tok in $HEADER; do
+        pos=$((pos + 1))
+        dot=$g_on
+        case "$tok" in
+        5V) c=$c_5v lab=5V ;;
+        3V3) c=$c_3v3 lab=3V ;;
+        GND) c=$c_gnd lab=' G' ;;
+        *)
+            eval "v=\$pin_$tok"
+            pin_color "$v"
+            lab=$tok
+            if [ "$tok" -lt 10 ]; then lab=" $tok"; fi
+            if [ "$v" = gpio ]; then dot=$g_off; fi
+            ;;
+        esac
+        # A square marks position 1.
+        if [ $pos -eq 1 ]; then dot=$g_p1; fi
+        if [ $pos -eq "$bsel" ]; then
+            lab="$c$c_b$c_rev $lab$c_r"
+            dot="$c$c_b$c_rev  $dot$c_r"
+        else
+            lab=" $c$lab$c_r"
+            dot="  $c$dot$c_r"
+        fi
+        # Odd positions are the row to the middle of the board.
+        if [ $((pos % 2)) -eq 1 ]; then
+            b_li="$b_li$lab" b_di="$b_di$dot"
+        else
+            b_lo="$b_lo$lab" b_do="$b_do$dot"
+        fi
+    done
+    edge="$c_board$g_v$c_r"
+    hole="$c_board$g_off$c_r"
+    F="$F  $art_top$EL$NL"
+    F="$F  $edge $hole  $b_lo    $hole $edge$EL$NL"
+    F="$F  $edge    $b_do      $edge$EL$NL"
+    F="$F  $edge    $b_di      $edge$EL$NL"
+    F="$F  $edge    $b_li      $edge$EL$NL"
+    F="$F  $art_1$EL$NL  $art_2$EL$NL  $art_3$EL$NL  $art_4$EL$NL  $art_5$EL$NL  $art_6$EL$NL"
+    F="$F  $c_i2c$g_on$c_r I2C  $c_spi$g_on$c_r SPI  $c_uart$g_on$c_r serial  $c_w1$g_on$c_r 1-Wire  $c_set$g_on$c_r power-on"
+    F="$F  $c_d$g_off$c_r free  $c_5v$g_on$c_r 5V  $c_3v3$g_on$c_r 3V3  $c_gnd$g_on$c_r GND$EL$NL"
+}
+
+# Ask for a line of text at the bottom line, in answer. $2 = hidden: what is
+# typed is not shown.
 menu_ask() {
-    stty "$m_tty" < /dev/tty
-    printf '\n%s' "$1" > /dev/tty
+    printf '%s' "${E}[${rows};1H${E}[2K${E}[?7h${E}[?25h  $c_b$1$c_r " > /dev/tty
+    stty "$tty_old" < /dev/tty
     if [ -n "${2:-}" ]; then stty -echo < /dev/tty; fi
+    # A change of the window size must not end the typing: it is looked at after it.
+    trap '' WINCH 2> /dev/null || true
     IFS= read -r answer < /dev/tty || answer=
-    stty -icanon -echo min 1 time 0 < /dev/tty
+    trap 'resized=1' WINCH 2> /dev/null || true
+    resized=1
+    stty -icanon -echo -icrnl min 0 time 2 < /dev/tty
+    printf '%s' "${E}[?7l${E}[?25l" > /dev/tty
+    # The typed line may have moved the screen.
+    m_clear=1
+}
+
+# ---- The main screen ----
+
+# value for a setting that is never shown, and for one that is on or off.
+menu_secret() {
+    if [ -n "$1" ]; then value="${c_ok}set$c_r"; else value="${c_d}not set$c_r"; fi
+}
+
+menu_switch() {
+    if [ "$1" = on ]; then value="$c_ok$g_on on$c_r"; else value="$c_d$g_off off$c_r"; fi
 }
 
 # name, value and hint of a row of the main screen.
@@ -230,8 +620,7 @@ menu_row() {
         ;;
     psk)
         name="Wi-Fi password"
-        value="not set"
-        if [ -n "$m_psk" ]; then value=set; fi
+        menu_secret "$m_psk"
         hint="8 to 63 characters. It is never shown, and only its hash goes into the image."
         ;;
     country)
@@ -241,80 +630,96 @@ menu_row() {
         ;;
     ssh)
         name="SSH"
-        value=$m_ssh
-        hint="Off: the board is reached on the serial console only. ota, ssh and dev do not work then."
+        menu_switch "$m_ssh"
+        hint="Off: the board is reached on the serial console only. ota, ssh, dev and pins do not work then."
         ;;
     key)
         name="SSH key"
         # The kind and the comment of the key line, not the key.
+        set -f
         # shellcheck disable=SC2086
         set -- $m_key
-        value="${1:-not set} ${3:-}"
+        set +f
+        value="${1:-} ${3:-}"
         hint="The public key that may log in as root. The default is the key of this computer."
         ;;
     password)
         name="Root password"
-        value="not set"
-        if [ -n "$m_password" ]; then value=set; fi
+        menu_secret "$m_password"
         hint="For the serial console, and SSH accepts it too. Not set: SSH takes the key only."
         ;;
     pins)
         name="Pins"
         value=
-        if [ "$pin_2" = i2c ]; then value="$value I2C"; fi
-        if [ "$pin_10" = spi ]; then value="$value SPI"; fi
+        if [ "$pin_2" = i2c ]; then value="$value${c_i2c}I2C$c_r  "; fi
+        if [ "$pin_10" = spi ]; then value="$value${c_spi}SPI$c_r  "; fi
         case "$pin_14" in
-        console | uart) value="$value $pin_14" ;;
+        console | uart) value="$value$c_uart$pin_14$c_r  " ;;
         esac
         p=0
         n=0
         while [ $p -le 27 ]; do
             eval "v=\$pin_$p"
             case "$v" in
-            w1) value="$value 1-Wire" ;;
+            w1) value="$value${c_w1}1-Wire$c_r  " ;;
             up | down | low | high) n=$((n + 1)) ;;
             esac
             p=$((p + 1))
         done
-        if [ $n -gt 0 ]; then value="$value, $n set at power-on"; fi
-        value=${value# }
-        hint="Enter opens the header: I2C, SPI, serial port, 1-Wire, and the state of each pin at power-on."
+        if [ $n -gt 0 ]; then value="$value$c_set$n set at power-on$c_r  "; fi
+        if [ -z "$value" ]; then value="${c_d}all free$c_r  "; fi
+        value="$value$c_acc$g_sel$c_r"
+        hint="Enter or p opens the header, to give each pin its function: I2C, SPI, serial port, 1-Wire, or a state at power-on."
         ;;
     *)
         name=$1
-        eval "value=\$feat_$1"
-        hint=
+        eval "v=\$feat_$1 kb=\$ft_kb_$1 hint=\"\$ft_text_$1. Cost when on: \$ft_cost_$1.\""
+        menu_switch "$v"
+        if [ "$kb" -gt 0 ]; then value="$value$EL${E}[36G$c_d$kb kB$c_r"; fi
         ;;
     esac
+}
+
+# The memory that the drivers of the chosen functions and features use, in kb.
+menu_kb() {
+    kb=0
+    if [ "$pin_2" = i2c ]; then kb=$((kb + ft_kb_i2c)); fi
+    if [ "$pin_10" = spi ]; then kb=$((kb + ft_kb_spi)); fi
+    p=0
+    while [ $p -le 27 ]; do
+        eval "v=\$pin_$p"
+        if [ "$v" = w1 ]; then kb=$((kb + ft_kb_w1)); fi
+        p=$((p + 1))
+    done
+    for f in $m_feats; do
+        eval "if [ \"\$feat_$f\" = on ]; then kb=\$((kb + ft_kb_$f)); fi"
+    done
 }
 
 menu_change() {
     case "$1" in
     ssid)
-        menu_ask "Wi-Fi name: "
+        menu_ask "Wi-Fi name:"
         if [ -n "$answer" ]; then m_ssid=$answer; fi
         ;;
     psk)
-        menu_ask "Wi-Fi password (not shown): " hidden
+        menu_ask "Wi-Fi password (not shown):" hidden
         if [ -n "$answer" ]; then m_psk=$answer; fi
         ;;
     country)
-        menu_ask "Country code, two letters: "
+        menu_ask "Country code, two letters:"
         if [ -n "$answer" ]; then m_country=$(echo "$answer" | tr '[:lower:]' '[:upper:]'); fi
         ;;
     ssh)
         if [ "$m_ssh" = on ]; then m_ssh=off; else m_ssh=on; fi
         ;;
     key)
-        menu_ask "Public key line (empty: the key of this computer): "
+        menu_ask "Public key line (empty: the key of this computer):"
         if [ -n "$answer" ]; then m_key=$answer; else m_key=$(default_key); fi
         ;;
     password)
-        menu_ask "Root password (not shown, empty for none): " hidden
+        menu_ask "Root password (not shown, empty for none):" hidden
         m_password=$answer
-        ;;
-    pins)
-        menu_pins
         ;;
     *)
         eval "v=\$feat_$1"
@@ -324,49 +729,117 @@ menu_change() {
     esac
 }
 
+menu_main_frame() {
+    menu_state
+    m_board=
+    if [ "$cols" -lt 60 ] || [ "$rows" -lt $((m_count + 13)) ]; then
+        frame_small 60 $((m_count + 13))
+        return
+    fi
+    m_small=
+    frame_begin settings
+    # The board too, when the window has the room for it.
+    if [ "$cols" -gt $W ] && [ "$rows" -ge $((m_count + 27)) ]; then
+        menu_board 0
+        F="$F$EL$NL"
+        m_board=1
+    fi
+    i=0
+    for row in $m_rows; do
+        i=$((i + 1))
+        case "$row" in
+        ssid) F="$F  ${c_d}WI-FI$c_r$EL$NL" ;;
+        ssh) F="$F$EL$NL  ${c_d}ACCESS$c_r$EL$NL" ;;
+        pins)
+            menu_kb
+            F="$F$EL$NL  ${c_d}HARDWARE$EL${E}[36Gthe drivers use $kb kB of memory$c_r$EL$NL"
+            ;;
+        esac
+        menu_row "$row"
+        menu_row_problem "$row"
+        if [ $i -eq $sel ]; then
+            cur=$row
+            cur_hint=$hint
+            F="$F  $c_acc$c_b$g_sel $c_r$c_b$name$c_r"
+        else
+            F="$F    $name"
+        fi
+        F="$F$EL${E}[24G$value"
+        if [ -n "$prob" ]; then F="$F   $c_bad$prob$c_r"; fi
+        F="$F$EL$NL"
+    done
+    F="$F$EL$NL"
+    wrap "$cur_hint" 72 "$c_d"
+    save="save and leave"
+    if [ "$cols" -lt 66 ]; then save=save; fi
+    frame_end arrows move enter change p pins s "$save" q leave
+}
+
+# Save, when every row is right. Else go to the first row that is not.
+menu_try_save() {
+    i=0
+    for row in $m_rows; do
+        i=$((i + 1))
+        menu_row_problem "$row"
+        if [ -n "$prob" ]; then
+            sel=$i
+            note="This row is not right yet: it $prob."
+            return 1
+        fi
+    done
+    if ! menu_save; then
+        note="The settings could not be written to .env. Nothing was changed."
+        return 1
+    fi
+}
+
 # The main screen. Returns 0 after a save, 1 when left without one.
 menu_main() {
     sel=1
     if [ -n "$m_ssid" ] && [ -z "$m_psk" ]; then sel=2; fi
     note=
+    leave=
+    draw=1
     while :; do
-        {
-            printf '\033[H\033[J'
-            echo "oraspi settings.  Arrow keys: move.  Enter: change.  s: save and leave.  q: leave, no save."
-            echo
-            i=0
-            for row in $m_rows; do
-                i=$((i + 1))
-                menu_row $row
-                mark=' '
-                if [ $i -eq $sel ]; then
-                    mark='>'
-                    cur=$row
-                    cur_hint=$hint
-                fi
-                printf '%s %-16s %s\n' "$mark" "$name" "$value"
-            done
-            echo
-            if [ -z "$cur_hint" ]; then cur_hint="$(feature_field $cur 3). Cost when on: $(feature_field $cur 4)."; fi
-            echo "$cur_hint"
-            if [ -n "$note" ]; then echo "$note"; fi
-        } > /dev/tty
-        count=$i
+        if [ -n "$resized" ]; then
+            resized=
+            tty_size
+            m_clear=1
+            draw=1
+        fi
+        if [ -n "$draw" ]; then
+            menu_main_frame
+            draw=
+        fi
+        read_key
+        [ "$k" != none ] || continue
+        # With nothing of the menu on the screen, only q counts.
+        if [ -n "$m_small" ] && [ "$k" != q ]; then continue; fi
+        draw=1
         note=
-        menu_key
+        open=
         case "$k" in
-        up | k) if [ $sel -gt 1 ]; then sel=$((sel - 1)); fi ;;
-        down | j) if [ $sel -lt $count ]; then sel=$((sel + 1)); fi ;;
-        enter | space | right) menu_change $cur ;;
-        s)
-            note=$(menu_problem)
-            if [ -z "$note" ]; then
-                menu_save
-                return 0
-            fi
+        up | k)
+            # The board is the top of the screen: up from the first row goes to its pins.
+            if [ $sel -gt 1 ]; then sel=$((sel - 1)); elif [ -n "$m_board" ]; then open=1; fi
             ;;
-        q) return 1 ;;
+        down | j) if [ $sel -lt "$m_count" ]; then sel=$((sel + 1)); fi ;;
+        enter | space | right) if [ "$cur" = pins ]; then open=1; else menu_change "$cur"; fi ;;
+        p) open=1 ;;
+        s) if menu_try_save; then return 0; fi ;;
+        q)
+            menu_state
+            if [ -n "$leave" ] || [ "$state" = "$m_state0" ]; then return 1; fi
+            note="The changes are not saved. q again leaves without them, s saves them."
+            leave=1
+            continue
+            ;;
         esac
+        if [ -n "$open" ]; then
+            menu_pins
+            if [ -n "$pin_save" ] && menu_try_save; then return 0; fi
+        fi
+        leave=
     done
 }
 
@@ -443,94 +916,121 @@ pin_label() {
     uart:14) label="UART TX" ;;
     uart:15) label="UART RX" ;;
     w1:*) label="1-Wire" ;;
-    up:*) label="in, pull-up" ;;
-    down:*) label="in, pull-down" ;;
-    low:*) label="out, low" ;;
-    high:*) label="out, high" ;;
-    gpio:12 | gpio:13 | gpio:18 | gpio:19) label="free, PWM" ;;
+    up:*) label="input with pull-up" ;;
+    down:*) label="input with pull-down" ;;
+    low:*) label="output, low" ;;
+    high:*) label="output, high" ;;
+    gpio:12 | gpio:13 | gpio:18 | gpio:19) label="free, can do PWM" ;;
     *) label="free" ;;
     esac
 }
 
-# A header position: its function in cell, its GPIO name in gpio.
-menu_cell() {
-    gpio=
+# The name of a pin function in the list of choices, in optname.
+pin_optname() {
     case "$1" in
-    3V3) cell="3.3 V" ;;
-    5V) cell="5 V" ;;
-    GND) cell="ground" ;;
-    *)
-        eval "v=\$pin_$1"
-        pin_label "$1" "$v"
-        cell=$label
-        gpio=GPIO$1
-        ;;
+    i2c) optname=I2C ;;
+    spi) optname=SPI ;;
+    uart) optname=UART ;;
+    w1) optname=1-Wire ;;
+    gpio) optname=free ;;
+    up) optname="pull-up" ;;
+    down) optname="pull-down" ;;
+    *) optname=$1 ;;
     esac
 }
 
-menu_pin_hint() {
-    case "$1" in
-    3V3 | 5V | GND)
-        echo "A power pin."
+menu_pins_frame() {
+    menu_state
+    if [ "$cols" -le $W ] || [ "$rows" -lt 23 ]; then
+        frame_small $((W + 1)) 23
         return
-        ;;
-    esac
-    eval "v=\$pin_$1"
-    case "$v" in
-    gpio)
-        echo "GPIO$1 is free: an input until your program uses it."
-        case "$1" in
-        12 | 13 | 18 | 19) echo "Hardware PWM works on this pin (pz.PWM), with no setting here." ;;
-        esac
-        ;;
-    up | down | low | high)
-        echo "GPIO$1 gets this state from the firmware about one second after power-on, before Linux starts."
-        ;;
+    fi
+    m_small=
+    frame_begin "header pins"
+    menu_board "$ppos"
+    F="$F$EL$NL"
+    # shellcheck disable=SC2086
+    set -- $HEADER
+    eval "ptok=\${$ppos}"
+    case "$ptok" in
+    3V3) F="$F  ${c_b}Pin $ppos$c_r   ${c_3v3}3.3 V$c_r$EL$NL  ${c_d}A power pin.$c_r$EL$NL" ;;
+    5V) F="$F  ${c_b}Pin $ppos$c_r   ${c_5v}5 V$c_r$EL$NL  ${c_d}A power pin.$c_r$EL$NL" ;;
+    GND) F="$F  ${c_b}Pin $ppos$c_r   ${c_gnd}ground$c_r$EL$NL  ${c_d}A power pin.$c_r$EL$NL" ;;
     *)
-        echo "$(feature_field $v 3). Cost when on: $(feature_field $v 4)."
+        eval "v=\$pin_$ptok alt=\$alt_$ptok"
+        pin_label "$ptok" "$v"
+        pin_color "$v"
+        pull=down
+        if [ "$ptok" -le 8 ]; then pull=up; fi
+        F="$F  ${c_b}Pin $ppos$c_r   ${c_b}GPIO$ptok$c_r   $c$label$c_r$EL${E}[$((W - 18))G${c_d}pull at reset: $pull$c_r$EL$NL"
+        pin_options "$ptok"
+        F="$F  ${c_d}Can be$c_r$EL${E}[12G"
+        for o in $opts; do
+            pin_optname "$o"
+            if [ "$o" = "$v" ]; then F="$F$c_b$c_rev $optname $c_r "; else F="$F $optname  "; fi
+        done
+        F="$F$EL$NL  ${c_d}ALT0-5$EL${E}[13G"
+        for a in $alt; do
+            F="$F$a  "
+        done
+        F="$F$c_r$EL$NL"
+        case "$v" in
+        gpio)
+            desc="Free: an input until your program uses it."
+            case "$ptok" in
+            12 | 13 | 18 | 19) desc="$desc Hardware PWM works on this pin, with no setting here." ;;
+            esac
+            ;;
+        up | down | low | high)
+            desc="The firmware sets this state about one second after power-on, before Linux starts."
+            ;;
+        *) eval "desc=\"\$ft_text_$v. Cost when on: \$ft_cost_$v.\"" ;;
+        esac
+        wrap "$desc" 72 ""
         ;;
     esac
+    frame_end arrows move space change s "save and leave" b back
 }
 
+# The pin screen. pin_save is set when it was left with "s".
 menu_pins() {
-    prow=1
-    pcol=0
+    pin_save=
+    draw=1
     while :; do
-        # shellcheck disable=SC2086
-        set -- $HEADER
-        eval "tok=\${$((prow * 2 - 1 + pcol))}"
-        {
-            printf '\033[H\033[J'
-            echo "Header pins.  Arrow keys: move.  Space or Enter: next function.  b: back."
-            r=1
-            while [ $r -le 20 ]; do
-                eval "lt=\${$((r * 2 - 1))} rt=\${$((r * 2))}"
-                menu_cell "$lt"
-                ltext=$cell
-                lgpio=$gpio
-                menu_cell "$rt"
-                l0='' l1='' r0='' r1=''
-                if [ $r -eq $prow ]; then
-                    if [ $pcol -eq 0 ]; then l0=$m_rev l1=$m_off; else r0=$m_rev r1=$m_off; fi
-                fi
-                printf '%s%14s  %-6s%s %2d | %-2d %s%-6s  %-14s%s\n' "$l0" "$ltext" "$lgpio" "$l1" $((r * 2 - 1)) $((r * 2)) \
-                    "$r0" "$gpio" "$cell" "$r1"
-                r=$((r + 1))
-            done
-            menu_pin_hint "$tok"
-        } > /dev/tty
-        menu_key
+        if [ -n "$resized" ]; then
+            resized=
+            tty_size
+            m_clear=1
+            draw=1
+        fi
+        if [ -n "$draw" ]; then
+            menu_pins_frame
+            draw=
+        fi
+        read_key
+        [ "$k" != none ] || continue
+        draw=1
+        if [ -n "$m_small" ]; then
+            # With nothing of the pins on the screen, only the keys that go back count.
+            case "$k" in b | q | esc) return 0 ;; esac
+            continue
+        fi
         case "$k" in
-        up | k) if [ $prow -gt 1 ]; then prow=$((prow - 1)); fi ;;
-        down | j) if [ $prow -lt 20 ]; then prow=$((prow + 1)); fi ;;
-        left | h) pcol=0 ;;
-        right | l) pcol=1 ;;
+        left | h) if [ $ppos -gt 2 ]; then ppos=$((ppos - 2)); fi ;;
+        right | l) if [ $ppos -lt 39 ]; then ppos=$((ppos + 2)); fi ;;
+        # The even positions are the row at the edge of the board, the upper one.
+        up | k) if [ $((ppos % 2)) -eq 1 ]; then ppos=$((ppos + 1)); fi ;;
+        # Down from the lower row: back to the settings under the board.
+        down | j) if [ $((ppos % 2)) -eq 0 ]; then ppos=$((ppos - 1)); else return 0; fi ;;
         enter | space)
-            case "$tok" in
+            # shellcheck disable=SC2086
+            set -- $HEADER
+            eval "ptok=\${$ppos}"
+            case "$ptok" in
             3V3 | 5V | GND) ;;
             *)
-                pin_options "$tok"
-                eval "v=\$pin_$tok"
+                pin_options "$ptok"
+                eval "v=\$pin_$ptok"
                 next=
                 first=
                 take=
@@ -543,9 +1043,13 @@ menu_pins() {
                     if [ "$o" = "$v" ]; then take=1; fi
                 done
                 if [ -z "$next" ]; then next=$first; fi
-                pin_set "$tok" "$next"
+                pin_set "$ptok" "$next"
                 ;;
             esac
+            ;;
+        s)
+            pin_save=1
+            return 0
             ;;
         b | q | esc) return 0 ;;
         esac
@@ -555,18 +1059,25 @@ menu_pins() {
 # Every setting of the image in one place. Returns 1 when nothing was saved.
 menu() {
     [ -t 0 ] || die "The settings menu needs a terminal. Run: ./oraspi menu"
+    case "${TERM:-dumb}" in dumb) die "The settings menu needs a terminal that can move the cursor." ;; esac
+    ui_init
     menu_load
-    m_esc=$(printf '\033')
-    m_rev=$(printf '\033[7m')
-    m_off=$(printf '\033[0m')
-    m_tty=$(stty -g < /dev/tty)
-    trap 'stty "$m_tty" < /dev/tty' EXIT
-    stty -icanon -echo min 1 time 0 < /dev/tty
+    menu_art
+    menu_state
+    m_state0=$state
+    m_clear='' resized='' m_small='' cur=''
+    # The place on the header where the pin screen is: pin 3, the first GPIO.
+    ppos=3
+    tty_size
+    # The other screen of the terminal, no cursor, and no wrap of long lines.
+    tty_end="${E}[?7h${E}[?25h${E}[?1049l"
+    tty_raw
+    trap 'resized=1' WINCH 2> /dev/null || true
+    printf '%s' "${E}[?1049h${E}[?25l${E}[?7l" > /dev/tty
     saved=
     if menu_main; then saved=1; fi
-    stty "$m_tty" < /dev/tty
-    trap - EXIT
-    printf '\033[H\033[J' > /dev/tty
+    tty_restore
+    trap - WINCH 2> /dev/null || true
     if [ -z "$saved" ]; then
         echo "Nothing was saved."
         return 1
@@ -611,11 +1122,19 @@ build() {
 # ---- The board ----
 
 # The machine name of an oraspi board, empty if it is not one or the SSH key
-# of this computer is not accepted.
+# of this computer is not accepted. The login stays open as the shared
+# connection. -n: what comes in on stdin is for the command that follows.
 probe() {
     # shellcheck disable=SC2086 # SSH_OPTS holds several options
-    ssh $SSH_OPTS -o BatchMode=yes -o ConnectTimeout=3 "root@$1" 'cat /boot/slot-?/manifest' 2> /dev/null |
+    ssh -n -o BatchMode=yes -o ConnectTimeout=3 $SSH_OPTS "root@$1" 'cat /boot/slot-?/manifest' 2> /dev/null |
         sed -n 's/^machine //p' | head -n 1
+}
+
+# True when the shared connection to a board is open. The board was checked
+# when the connection was made.
+linked() {
+    # shellcheck disable=SC2086
+    [ -n "$SHARE" ] && ssh $SSH_OPTS -O check "root@$1" 2> /dev/null
 }
 
 # The local networks of this computer, as the first three numbers (a.b.c).
@@ -650,32 +1169,32 @@ scan() {
 # above them.
 choose() {
     [ -t 0 ] || die "There are several to choose from, and no terminal to ask in: $*"
+    ui_init
     count=$#
     sel=1
-    esc=$(printf '\033')
-    old=$(stty -g < /dev/tty)
-    trap 'stty "$old" < /dev/tty' EXIT
-    stty -icanon -echo min 1 time 0 < /dev/tty
-    echo "$CHOOSE_TITLE Choose with the arrow keys, then Enter:" > /dev/tty
+    tty_end="${E}[?25h"
+    tty_raw
+    echo "$CHOOSE_TITLE Choose with the arrow keys, then Enter:${E}[?25l" > /dev/tty
     while :; do
         i=1
         for item; do
-            mark=' '
-            if [ $i -eq $sel ]; then mark='>'; fi
-            printf '\r\033[K%s %s\n' "$mark" "$item"
+            if [ $i -eq $sel ]; then
+                printf '\r%s\n' "$EL$c_acc$c_b$g_sel $c_r$c_b$item$c_r"
+            else
+                printf '\r%s\n' "$EL  $item"
+            fi
             i=$((i + 1))
         done > /dev/tty
-        k=$(dd bs=1 count=1 2> /dev/null < /dev/tty)
-        if [ "$k" = "$esc" ]; then k=$(dd bs=1 count=2 2> /dev/null < /dev/tty); fi
+        k=none
+        while [ "$k" = none ]; do read_key; done
         case "$k" in
-        '[A' | k) if [ $sel -gt 1 ]; then sel=$((sel - 1)); fi ;;
-        '[B' | j) if [ $sel -lt $count ]; then sel=$((sel + 1)); fi ;;
-        '') break ;;
+        up | k) if [ $sel -gt 1 ]; then sel=$((sel - 1)); fi ;;
+        down | j) if [ $sel -lt $count ]; then sel=$((sel + 1)); fi ;;
+        enter) break ;;
         esac
-        printf '\033[%sA' "$count" > /dev/tty
+        printf '%s' "${E}[${count}A" > /dev/tty
     done
-    stty "$old" < /dev/tty
-    trap - EXIT
+    tty_restore
     eval "echo \"\${$sel}\""
 }
 
@@ -684,12 +1203,14 @@ choose() {
 # $1 = new: always search.
 find_board() {
     if [ -n "${ORASPI_BOARD:-}" ]; then
+        # Opens the shared connection, if this computer may log in.
+        linked "$ORASPI_BOARD" || probe "$ORASPI_BOARD" > /dev/null || true
         echo "$ORASPI_BOARD"
         return
     fi
     if [ "${1:-}" != new ] && [ -s $SAVED ]; then
-        board=$(cat $SAVED)
-        if [ "$(probe "$board")" = $MACHINE ]; then
+        read -r board < $SAVED || [ -n "$board" ]
+        if linked "$board" || [ "$(probe "$board")" = $MACHINE ]; then
             echo "$board"
             return
         fi
@@ -726,13 +1247,20 @@ find_board() {
 # once. It becomes the default only when a login to the new system works.
 # Otherwise the board goes back to the previous system by itself.
 
-# Run a command on the board. $1: seconds to wait for the connection.
+# Run a command on the board. $1: seconds to wait for the connection. Each
+# time with a login of its own: the board restarts in between.
 ota_run() {
     t=$1
     shift
-    # shellcheck disable=SC2086 # ORASPI_SSH_OPTS holds several options
-    ssh ${ORASPI_SSH_OPTS:-} -o BatchMode=yes -o ConnectTimeout="$t" \
-        -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "root@$board" "$@"
+    # shellcheck disable=SC2086 # SSH_OPTS holds several options
+    ssh -o ControlPath=none -o BatchMode=yes -o ConnectTimeout="$t" -o ServerAliveInterval=5 \
+        -o ServerAliveCountMax=3 $SSH_OPTS "root@$board" "$@"
+}
+
+# Close the shared connection to the board, before the board restarts.
+link_close() {
+    # shellcheck disable=SC2086
+    if [ -n "$SHARE" ]; then ssh $SSH_OPTS -O exit "root@$board" 2> /dev/null || true; fi
 }
 
 # Log in to the restarted board and keep the slot. "oraspi-ota commit" exits
@@ -805,6 +1333,7 @@ ota_update() {
     # shellcheck disable=SC2086 # $send is a list of file names
     kib=$(cd "$tmp" && du -ck $send | tail -n 1 | cut -f1)
     echo "Sending $(((kib + 1023) / 1024)) MiB to slot $slot ($kept boot files are already on the board)."
+    link_close
     # shellcheck disable=SC2086
     (cd "$tmp" && COPYFILE_DISABLE=1 tar -cf - $send) | ota_run 10 oraspi-ota install ||
         die "The update did not complete. The board keeps the previous system."
@@ -819,7 +1348,7 @@ ota_update() {
 
 # Windows is reached through PowerShell, from Git for Windows and from WSL.
 host_os() {
-    case "$(uname -s)" in
+    case "$OS" in
     Darwin) echo mac ;;
     MINGW* | MSYS*) echo windows ;;
     Linux) if command -v powershell.exe > /dev/null; then echo windows; else echo linux; fi ;;
@@ -919,7 +1448,10 @@ PS
     esac
 }
 
-case "${1:-}" in
+case "${1:-help}" in
+help | -h | --help)
+    usage
+    ;;
 build)
     # Nothing to do when nothing changed. --force builds anyway.
     if [ "${2:-}" != --force ] && built; then
@@ -945,6 +1477,7 @@ ota)
         ;;
     --rollback)
         start=$(date +%s)
+        link_close
         reply=$(ota_run 10 oraspi-ota rollback) || die "The board did not start the rollback."
         echo "$reply" | grep -v -E '^(target|boot_id) '
         slot=$(echo "$reply" | sed -n 's/^target //p')
@@ -973,6 +1506,25 @@ dev)
     # shellcheck disable=SC2086
     exec ssh $SSH_OPTS -t "root@$board" dev "$@"
     ;;
+pins)
+    shift
+    board=$(find_board)
+    # A terminal on the board when there is one here: for the colours, and
+    # for "pins watch". The board draws as this terminal can show it.
+    t=
+    flags=
+    if [ -t 0 ] && [ -t 1 ]; then
+        t=-t
+        ui_init
+        if [ -z "$utf" ]; then flags="$flags --ascii"; fi
+        if [ -n "${NO_COLOR:-}" ]; then flags="$flags --no-color"; fi
+    fi
+    rc=0
+    # shellcheck disable=SC2086
+    ssh $SSH_OPTS $t "root@$board" pins $flags "$@" || rc=$?
+    if [ $rc -eq 127 ]; then die "The board has no \"pins\" command yet. Send it the new build: ./oraspi ota"; fi
+    exit $rc
+    ;;
 board)
     echo "Board: $(find_board new)"
     ;;
@@ -997,6 +1549,13 @@ flash)
     read -r answer
     [ "$answer" = yes ] || die "Stopped. Nothing was written."
     card_write "${card%% *}" out/oraspi-$MACHINE.wic.xz
+    # A new card makes a new SSH host key at its first start. The old key of
+    # the saved board would make SSH refuse the board.
+    if [ -s $SAVED ] && command -v ssh-keygen > /dev/null; then
+        read -r board < $SAVED || [ -n "$board" ]
+        link_close
+        ssh-keygen -R "$board" > /dev/null 2>&1 || true
+    fi
     echo "Done. Put the card in the board and power it on. Then: ./oraspi ssh"
     ;;
 format)
@@ -1021,7 +1580,10 @@ format)
     # In a new shell: this script is replaced while it runs.
     exec sh -c 'git reset -q --hard "$0" && git clean -q -fdx && echo "Done. Start again with: ./oraspi build"' "$target"
     ;;
-*)
+shell | clean)
     container "$@"
+    ;;
+*)
+    die "Unknown command \"$1\". The list of commands: ./oraspi help"
     ;;
 esac

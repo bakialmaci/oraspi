@@ -1,8 +1,8 @@
-SUMMARY = "oraspi development environment: Alpine Linux in /data, entered with dev, and the pizero library"
+SUMMARY = "oraspi development environment: Alpine Linux in /data, entered with dev"
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
-SRC_URI = "file://dev file://oraspi-dev.init file://oraspi-dev.conf file://oraspi-datapart.c file://pizero"
+SRC_URI = "file://dev file://oraspi-dev.init file://oraspi-dev.conf file://oraspi-datapart.c"
 S = "${UNPACKDIR}"
 
 inherit update-rc.d
@@ -25,12 +25,8 @@ do_install() {
     install -D -m 0755 ${S}/oraspi-dev.init ${D}${sysconfdir}/init.d/oraspi-dev
     install -D -m 0644 ${S}/oraspi-dev.conf ${D}${sysconfdir}/oraspi-dev.conf
     install -d -m 0755 ${D}/data
-    # The sources of the pizero library. "dev setup" builds them in the
-    # environment, with its compiler and its Python.
-    install -d ${D}${datadir}/pizero/examples
-    install -m 0644 ${S}/pizero/Makefile ${S}/pizero/*.c ${S}/pizero/*.h ${S}/pizero/*.py ${D}${datadir}/pizero/
-    install -m 0644 ${S}/pizero/examples/* ${D}${datadir}/pizero/examples/
 }
 
-FILES:${PN} += "/data ${datadir}/pizero"
-RDEPENDS:${PN} = "busybox curl ca-certificates e2fsprogs-mke2fs oraspi-config"
+FILES:${PN} += "/data"
+# oraspi-sdk has the sources of the library that "dev setup" builds.
+RDEPENDS:${PN} = "busybox curl ca-certificates e2fsprogs-mke2fs oraspi-config oraspi-sdk"

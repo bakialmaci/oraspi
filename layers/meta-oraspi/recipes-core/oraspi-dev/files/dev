@@ -1,6 +1,6 @@
 #!/bin/sh
 # dev: the development environment of the board (gcc, g++, make, python3, pip,
-# git, apk, and the pizero library for the pins and buses). It is an Alpine
+# git, apk, and the oraspi library for the pins and buses). It is an Alpine
 # Linux system in /data/alpine, on partition 4 of the card, so updates of the
 # main system keep it. /etc/oraspi-dev.conf lists its packages.
 #
@@ -29,14 +29,16 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/oraspi-dev.conf
 # The features of the image, with the packages they need (oraspi-config).
 FEATURES_CONF=/etc/oraspi-features.conf
-# Sources of the pizero library.
-PIZERO=/usr/share/pizero
+# Sources of the oraspi library: oraspi.h, oraspi.py and the pins tool.
+SDK=/usr/share/oraspi/sdk
 PART=/dev/mmcblk0p4
 DATA=/data
 R=$DATA/alpine
 WORK=$DATA/work
 # Holds the checksum of the settings the environment was made with.
 STAMP=$R/.oraspi-dev
+# The checksum of the settings as they are now, kept until the next boot.
+SUMFILE=/run/oraspi-dev.sum
 LOCK=/run/oraspi-dev.lock
 # One folder for each service: cmd (the command) and log.
 SVC=$DATA/services
@@ -51,16 +53,54 @@ die() {
     exit 1
 }
 
-mounted() {
-    grep -q " $1 " /proc/mounts
+# "dev CMD" runs often, so the checks before the command start no process.
+# The mount table is read once, here in the shell.
+mounts_read() {
+    MOUNTS=" "
+    while read -r skip point skip; do
+        MOUNTS="$MOUNTS$point "
+    done < /proc/mounts
 }
 
+mounted() {
+    case "$MOUNTS" in
+    *" $1 "*) return 0 ;;
+    esac
+    return 1
+}
+
+# The text of a small file in $text. Empty when there is no such file.
+slurp() {
+    text=
+    [ -r "$1" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        text="$text$line
+"
+    done < "$1"
+}
+
+# The checksum of the settings and of the library sources, in $SUM. It is
+# worked out again unless the kept one is newer than each of the files. The
+# shell compares whole seconds, so a file of the same second counts as new.
 conf_sum() {
-    { cat $CONF $FEATURES_CONF && find $PIZERO -type f | sort | xargs cat; } | sha256sum | cut -d' ' -f1
+    fresh=1
+    [ -s $SUMFILE ] || fresh=
+    for f in $CONF $FEATURES_CONF $SDK/*; do
+        [ $SUMFILE -nt $f ] || fresh=
+    done
+    if [ -z "$fresh" ]; then
+        cat $CONF $FEATURES_CONF $SDK/* | sha256sum | cut -d' ' -f1 > $SUMFILE.$$
+        mv $SUMFILE.$$ $SUMFILE
+    fi
+    read -r SUM < $SUMFILE
 }
 
 ready() {
-    mounted $DATA && [ -f $STAMP ] && [ "$(cat $STAMP)" = "$(conf_sum)" ]
+    mounted $DATA && [ -f $STAMP ] || return 1
+    conf_sum
+    made=
+    read -r made < $STAMP || true
+    [ "$made" = "$SUM" ]
 }
 
 # Mount /data. On a new card, make partition 4 over the free space first. A
@@ -90,6 +130,7 @@ data_mount() {
     *) die "$PART has no ext4 file system. To erase it: mkfs.ext4 -L data $PART" ;;
     esac
     mount -t ext4 -o noatime $PART $DATA
+    mounts_read
 }
 
 bind() {
@@ -102,15 +143,25 @@ binds() {
     bind /dev dev
     bind /dev/pts dev/pts
     bind $WORK work
-    # The network settings of the main system. Missing before the first lease.
-    cp /etc/resolv.conf /etc/hosts /etc/hostname $R/etc/ 2> /dev/null || true
+    # The network settings of the main system, copied only when they changed,
+    # so the card is not written at every "dev". Missing before the first lease.
+    for f in resolv.conf hosts hostname; do
+        slurp /etc/$f
+        new=$text
+        slurp $R/etc/$f
+        [ "$new" = "$text" ] || cp /etc/$f $R/etc/$f 2> /dev/null || true
+    done
 }
 
 unbind() {
+    mounts_read
     for d in work dev/pts dev sys proc; do
         if mounted $R/$d; then umount $R/$d; fi
     done
-    if grep -q " $R/" /proc/mounts; then die "something is still mounted in $R"; fi
+    mounts_read
+    case "$MOUNTS" in
+    *" $R/"*) die "something is still mounted in $R" ;;
+    esac
 }
 
 env_vars() {
@@ -119,7 +170,7 @@ env_vars() {
     export VIRTUAL_ENV=/work/env
     # Alpine does not know every terminal name (nano needs one it knows).
     TERM=${TERM:-dumb}
-    [ -e "$R/etc/terminfo/$(printf %.1s "$TERM")/$TERM" ] || TERM=xterm-256color
+    [ -e "$R/etc/terminfo/${TERM%"${TERM#?}"}/$TERM" ] || TERM=xterm-256color
     export TERM
 }
 
@@ -148,17 +199,19 @@ setup() {
         # shellcheck disable=SC2086
         chroot $R /work/env/bin/pip install -q --disable-pip-version-check $PIP_PACKAGES
     fi
-    echo "Building the pizero library."
-    rm -rf $R/usr/src/pizero
+    echo "Building the oraspi library."
+    rm -rf $R/usr/src/oraspi
     mkdir -p $R/usr/src
-    cp -r $PIZERO $R/usr/src/pizero
-    chroot $R make -s -C /usr/src/pizero install || die "the pizero library did not build"
-    # Python finds pizero through a .pth file, also in /work/env.
+    cp -r $SDK $R/usr/src/oraspi
+    chroot $R make -s -C /usr/src/oraspi install || die "the oraspi library did not build"
+    # Compiled here, so the first import is as fast as the next ones.
+    chroot $R python3 -m compileall -q /usr/lib/oraspi
+    # Python finds oraspi.py through a .pth file, also in /work/env.
     for py in /usr/bin/python3 /work/env/bin/python3; do
-        chroot $R $py -c 'import site; open(site.getsitepackages()[0] + "/pizero.pth", "w").write("/usr/lib/pizero\n")'
+        chroot $R $py -c 'import site; open(site.getsitepackages()[0] + "/oraspi.pth", "w").write("/usr/lib/oraspi\n")'
     done
-    [ -d $WORK/examples ] || cp -r $PIZERO/examples $WORK/examples
-    conf_sum > $STAMP
+    conf_sum
+    echo "$SUM" > $STAMP
     sync
     echo "The development environment is ready."
 }
@@ -170,6 +223,7 @@ locked_setup() {
         echo "dev: the setup is running. Waiting for it." >&2
         flock 9
     fi
+    mounts_read
     data_mount
     if ! ready; then setup; fi
     exec 9>&-
@@ -177,29 +231,47 @@ locked_setup() {
 
 cmd_status() {
     if ! mounted $DATA; then
-        echo "Data: /data is not mounted"
+        echo "Data         /data is not mounted"
         return
     fi
-    echo "Data: $(df -h $DATA | awk 'NR == 2 { print $4 " free of " $2 }')"
-    echo "Features: $FEATURES"
+    echo "Data         $(df -h $DATA | awk 'NR == 2 { print $4 " free of " $2 }')"
+    echo "Features     ${FEATURES:-none}"
     if ready; then
-        echo "Environment: ready, Alpine Linux $(cat $R/etc/alpine-release)"
-        echo "Services: $(ls $SVC 2> /dev/null | tr '\n' ' ')"
+        echo "Environment  ready, Alpine Linux $(cat $R/etc/alpine-release)"
+        echo "Services     $(ls $SVC 2> /dev/null | tr '\n' ' ')"
     elif [ -f $STAMP ]; then
-        echo "Environment: made with other settings. \"dev setup\" brings it up to date."
+        echo "Environment  made with other settings. \"dev setup\" brings it up to date."
     else
-        echo "Environment: not ready. \"dev setup\" makes it."
+        echo "Environment  not ready. \"dev setup\" makes it."
     fi
 }
 
 cmd_reset() {
     exec 9> $LOCK
     flock -n 9 || die "the setup is running"
+    mounts_read
     data_mount
     unbind
     rm -rf $R $R.new $WORK/env
     exec 9>&-
     locked_setup
+}
+
+# Before a command runs in the environment: make or update the environment
+# when it is not ready, and mount what it needs. An environment made with
+# older settings still works when the update of it fails, for example without
+# internet.
+enter() {
+    if ! ready; then
+        if [ -f $STAMP ]; then
+            (locked_setup) || echo "dev: the environment is not up to date. Using it as it is." >&2
+        else
+            locked_setup
+        fi
+        mounts_read
+    fi
+    binds
+    env_vars
 }
 
 # ---- Services ----
@@ -256,11 +328,7 @@ svc_stop() {
 }
 
 cmd_service() {
-    if ! ready; then
-        if [ -f $STAMP ]; then (locked_setup) || true; else locked_setup; fi
-    fi
-    binds
-    env_vars
+    enter
     mkdir -p $SVC
     action=${1:-list}
     [ $# -eq 0 ] || shift
@@ -320,8 +388,12 @@ cmd_service() {
     esac
 }
 
+mounts_read
+
 case "${1:-}" in
 setup)
+    # Asked for by name: the files are read again, whatever their times say.
+    rm -f $SUMFILE
     ready || locked_setup
     ;;
 status)
@@ -340,17 +412,7 @@ service-run)
     svc_run $2
     ;;
 *)
-    if ! ready; then
-        # An environment made with older settings still works when the
-        # update of it fails, for example without internet.
-        if [ -f $STAMP ]; then
-            (locked_setup) || echo "dev: the environment is not up to date. Using it as it is." >&2
-        else
-            locked_setup
-        fi
-    fi
-    binds
-    env_vars
+    enter
     export PS1='(dev) \w # '
     [ $# -gt 0 ] || set -- /bin/sh
     exec chroot $R /bin/sh -c 'cd /work && exec "$@"' sh "$@"

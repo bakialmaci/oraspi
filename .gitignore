@@ -8,3 +8,4 @@ layers/bitbake/
 layers/meta-raspberrypi/
 layers/openembedded-core/
 .env.new
+__pycache__/
