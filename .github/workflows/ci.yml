@@ -11,7 +11,8 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # v6.0.3 and later can fetch a repository with SHA-256 object names, as this one is.
+      - uses: actions/checkout@v7
       - name: Install the shells and compilers the tests use
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends busybox-static dash shellcheck gcc g++ gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
       - name: Run the tests
