@@ -20,6 +20,21 @@ I2C, SPI, the serial port, 1-Wire, the watchdog and the board.
     UART(UART_1, 115200).write(b"hello")
     board_temperature()
 
+A program that runs for long has a log, and gives its hardware back when it
+ends, also after Ctrl-C or an error:
+
+    def main():
+        led = Pin(GPIO_17, GPIO_OUT)
+        log_info("blinking on GPIO %d", led.pin)
+        while True:
+            led.toggle()
+            delay_ms(500)
+
+    app_run(main)
+
+Task(step, period_us=10000) calls a function every 10 ms while the rest of
+the program goes on, with a real-time priority when it is given one.
+
 This file is all a program needs: it has no part in C and nothing to build.
 GPIO, PWM and the microsecond clock use the registers of the chip. I2C, SPI,
 the serial port, edge events and the watchdog use the Linux drivers. Run as
@@ -31,7 +46,8 @@ at a position of the 40 pin header. Errors are OSError and ValueError.
 With ORASPI_MEM=FILE in the environment, FILE takes the place of the chip:
 the registers are plain memory, so a program can be tested on a PC.
 
-oraspi.h has the same names for C. "python3 -m oraspi" shows the header.
+oraspi.h has the same names for C: what an object does here, a function with
+the name of the datasheet does there. "python3 -m oraspi bench" times the calls.
 """
 import fcntl as _fcntl
 import mmap as _mmap
@@ -296,7 +312,7 @@ CM_SRC_HDMI = 7
 # The whole part of a divider is in bits 12 to 23 of a DIV register.
 CM_DIV_INT_SHIFT = 12
 
-# Edges of Pin.wait and gpio_watch.
+# Edges of Pin.wait.
 EDGE_RISING = 1
 EDGE_FALLING = 2
 EDGE_BOTH = 3
@@ -306,6 +322,18 @@ BOARD_UNDERVOLTAGE = 0x1            # the supply is under 4.63 V now
 BOARD_THROTTLED = 0x4               # the chip is slowed down now
 BOARD_WAS_UNDERVOLTAGE = 0x10000    # the same, at some time since the start
 BOARD_WAS_THROTTLED = 0x40000
+
+# Levels of the log, for log_level. ORASPI_LOG in the environment sets the
+# level by name: debug, info, warn, error or off.
+LOG_LEVEL_DEBUG = 0
+LOG_LEVEL_INFO = 1
+LOG_LEVEL_WARN = 2
+LOG_LEVEL_ERROR = 3
+LOG_LEVEL_OFF = 4
+
+# Tasks: how many at once, and the highest real-time priority.
+TASK_MAX = 16
+TASK_PRIORITY_MAX = 99
 
 # ==== The registers ====
 
@@ -430,39 +458,35 @@ def delay_ms(ms):
 # ---- GPIO ----
 
 
-# For each pin, made once: where to write for low and for high with the mask,
-# the calls that do it, and where its level is. gpio_write and gpio_read then
-# do no sums. These forms were the fastest of those timed on the board.
-_WRITE = {p: ((GPCLR0 // 4 + (p >> 5), 1 << (p & 31)), (GPSET0 // 4 + (p >> 5), 1 << (p & 31)))
-          for p in range(GPIO_MAX + 1)}
-_CLR = {p: _partial(_setitem, _gpio, *_WRITE[p][0]) for p in _WRITE}
-_SET = {p: _partial(_setitem, _gpio, *_WRITE[p][1]) for p in _WRITE}
-_LEV = {p: (GPLEV0 // 4 + (p >> 5), p & 31) for p in _WRITE}
+# For each pin, made once: the calls that make it high and low, and where its
+# level is. A Pin then does no sums. These forms were the fastest of those
+# timed on the board.
+_SET = {p: _partial(_setitem, _gpio, GPSET0 // 4 + (p >> 5), 1 << (p & 31)) for p in range(GPIO_MAX + 1)}
+_CLR = {p: _partial(_setitem, _gpio, GPCLR0 // 4 + (p >> 5), 1 << (p & 31)) for p in _SET}
+_LEV = {p: (GPLEV0 // 4 + (p >> 5), p & 31) for p in _SET}
 
-
-def _bad_pin(pin):
-    return ValueError("a GPIO number is 0 to %d, not %r" % (GPIO_MAX, pin))
+# What this program took and app_run gives back: the pins it made outputs,
+# and the pins with its PWM.
+_outputs = set()
+_pwm_pins = set()
 
 
 def _check(pin):
     if pin not in _LEV:
-        raise _bad_pin(pin)
+        raise ValueError("a GPIO number is 0 to %d, not %r" % (GPIO_MAX, pin))
 
 
-def gpio_mode(pin, mode):
-    _check(pin)
+def _mode(pin, mode):
     reg = GPFSEL0 // 4 + pin // 10
     shift = pin % 10 * 3
     _gpio[reg] = _gpio[reg] & ~(7 << shift) | (mode & 7) << shift
+    if mode == GPIO_OUT:
+        _outputs.add(pin)
+    else:
+        _outputs.discard(pin)
 
 
-def gpio_get_mode(pin):
-    _check(pin)
-    return _gpio[GPFSEL0 // 4 + pin // 10] >> pin % 10 * 3 & 7
-
-
-def gpio_pull(pin, pull):
-    _check(pin)
+def _pull(pin, pull):
     if pull is None or pull < 0:
         return
     clk = GPPUDCLK0 // 4 + (pin >> 5)
@@ -473,26 +497,6 @@ def gpio_pull(pin, pull):
     delay_us(5)
     _gpio[GPPUD // 4] = 0
     _gpio[clk] = 0
-
-
-def gpio_write(pin, value):
-    try:
-        at, mask = _WRITE[pin][1 if value else 0]
-    except KeyError:
-        raise _bad_pin(pin) from None
-    _gpio[at] = mask
-
-
-def gpio_read(pin):
-    try:
-        at, bit = _LEV[pin]
-    except KeyError:
-        raise _bad_pin(pin) from None
-    return _gpio[at] >> bit & 1
-
-
-def gpio_toggle(pin):
-    gpio_write(pin, not gpio_read(pin))
 
 
 # GPIO 0 to 31 in one access: one bit for each pin.
@@ -522,53 +526,6 @@ def _native():
     return _lib
 
 
-def gpio_pulse(pin, us):
-    """High for a number of microseconds, then low. Does not sleep.
-
-    With liboraspi.so (it is in the development environment) the time is
-    exact. Without it, the pulse is some 20 us longer.
-    """
-    _check(pin)
-    lib = _native()
-    if lib:
-        lib.gpio_pulse(pin, us)
-        return
-    start = _now()
-    gpio_write(pin, 1)
-    while (_now() - start) & 0xffffffff < us:
-        pass
-    gpio_write(pin, 0)
-
-
-def gpio_pulse_in(pin, level, timeout_us):
-    """The length in microseconds of the next pulse at a level. None on a timeout.
-
-    With liboraspi.so the result is exact to a microsecond. Without it, to
-    some 20 us. The first call of gpio_pulse or gpio_pulse_in loads that
-    library, which takes about 0.1 s on the board: a pulse in that time is
-    not seen. Make one call at the start of a program where that counts.
-    """
-    _check(pin)
-    lib = _native()
-    if lib:
-        us = lib.gpio_pulse_in(pin, 1 if level else 0, timeout_us)
-        return None if us < 0 else us
-    reg, shift, level = GPLEV0 // 4 + (pin >> 5), pin & 31, 1 if level else 0
-    start = _now()
-    # The end of a pulse that is running, then the start of the next one.
-    while _gpio[reg] >> shift & 1 == level:
-        if (_now() - start) & 0xffffffff > timeout_us:
-            return None
-    while _gpio[reg] >> shift & 1 != level:
-        if (_now() - start) & 0xffffffff > timeout_us:
-            return None
-    start = _now()
-    while _gpio[reg] >> shift & 1 == level:
-        if (_now() - start) & 0xffffffff > timeout_us:
-            return None
-    return (_now() - start) & 0xffffffff
-
-
 # struct gpio_v2_line_request of the kernel: 592 bytes. Offsets of its parts.
 _LINE_REQUEST = 0xC250B407
 _LINE_CONSUMER, _LINE_FLAGS, _LINE_ATTR, _LINE_COUNT, _LINE_FD = 256, 288, 320, 560, 588
@@ -577,12 +534,11 @@ _LINE_PULL = {PULL_UP: 1 << 8, PULL_DOWN: 1 << 9, PULL_OFF: 1 << 10}
 _LINE_DEBOUNCE = 3
 
 
-def gpio_watch(pin, edges=EDGE_BOTH, pull=PULL_KEEP, debounce_us=0):
+def _watch(pin, edges, pull, debounce_us):
     """Ask the kernel for the edges of a pin. Returns a file descriptor: close it to stop.
 
     The pin becomes an input.
     """
-    _check(pin)
     flags = _LINE_INPUT | _LINE_PULL.get(pull, 0)
     if edges & EDGE_RISING:
         flags |= _LINE_RISING
@@ -601,16 +557,8 @@ def gpio_watch(pin, edges=EDGE_BOTH, pull=PULL_KEEP, debounce_us=0):
         _fcntl.ioctl(chip, _LINE_REQUEST, req)
     finally:
         _os.close(chip)
+    _outputs.discard(pin)
     return _struct.unpack_from("i", req, _LINE_FD)[0]
-
-
-def gpio_wait(fd, timeout_ms=-1):
-    """Sleep until an edge comes. Returns (EDGE_RISING or EDGE_FALLING, time in ns), or None on a timeout."""
-    if timeout_ms is not None and timeout_ms >= 0:
-        if not _select.select((fd,), (), (), timeout_ms / 1000)[0]:
-            return None
-    time_ns, kind = _struct.unpack_from("QI", _os.read(fd, 48))
-    return (EDGE_RISING if kind == 1 else EDGE_FALLING), time_ns
 
 
 _HEADER = (
@@ -707,57 +655,115 @@ class _Device(_Closing):
 class Pin(_Closing):
     """One GPIO pin: Pin(GPIO_17, GPIO_OUT). Without a mode the pin stays as it is.
 
-    on() and off() are single calls into C, with no Python code in between.
+    on(), off(), read() and write(value) are made for the pin when the object
+    is made, so a call does no sums. on() and off() are single calls into C,
+    with no Python code in between.
     """
 
-    __slots__ = ("pin", "pull", "on", "off", "read", "write", "_fd", "_watch")
+    __slots__ = ("pin", "on", "off", "read", "write", "_pull", "_fd", "_watch")
 
     def __init__(self, pin, mode=None, pull=None, value=None):
         _check(pin)
         self.pin = pin
-        self.pull = pull
         self.on = _SET[pin]
         self.off = _CLR[pin]
         self.read = lambda reg=_gpio, at=_LEV[pin][0], bit=_LEV[pin][1]: reg[at] >> bit & 1
-        self.write = _partial(gpio_write, pin)
+        self.write = lambda value, on=_SET[pin], off=_CLR[pin]: on() if value else off()
         self._fd = -1
         self._watch = None
-        if pull is not None:
-            gpio_pull(pin, pull)
+        self.pull = pull
         # The level first, so an output does not start with the wrong one.
         if value is not None:
-            gpio_write(pin, value)
+            self.write(value)
         if mode is not None:
-            gpio_mode(pin, mode)
+            _mode(pin, mode)
 
     @property
-    def value(self):
-        return self.read()
+    def mode(self):
+        """What the pin does: GPIO_IN, GPIO_OUT, or GPIO_ALT0 to GPIO_ALT5. Set it to change that."""
+        return _gpio[GPFSEL0 // 4 + self.pin // 10] >> self.pin % 10 * 3 & 7
 
-    @value.setter
-    def value(self, value):
-        gpio_write(self.pin, value)
+    @mode.setter
+    def mode(self, mode):
+        _mode(self.pin, mode)
+
+    @property
+    def pull(self):
+        """The pull that was set through this object, or None. The chip cannot be asked for it."""
+        return self._pull
+
+    @pull.setter
+    def pull(self, pull):
+        self._pull = pull
+        _pull(self.pin, pull)
 
     def toggle(self):
-        gpio_write(self.pin, not self.read())
+        self.write(not self.read())
+
+    def pulse(self, us):
+        """High for a number of microseconds, then low. Does not sleep.
+
+        With liboraspi.so (it is in the development environment) the time is
+        exact. Without it, the pulse is some 20 us longer.
+        """
+        lib = _native()
+        if lib:
+            lib.gpio_pulse(self.pin, us)
+            return
+        start = _now()
+        self.on()
+        while (_now() - start) & 0xffffffff < us:
+            pass
+        self.off()
+
+    def pulse_in(self, level, timeout_us):
+        """The length in microseconds of the next pulse at a level. None on a timeout.
+
+        With liboraspi.so the result is exact to a microsecond. Without it, to
+        some 20 us. The first call of pulse or pulse_in loads that library,
+        which takes about 0.1 s on the board: a pulse in that time is not
+        seen. Make one call at the start of a program where that counts.
+        """
+        lib = _native()
+        if lib:
+            us = lib.gpio_pulse_in(self.pin, 1 if level else 0, timeout_us)
+            return None if us < 0 else us
+        read, level = self.read, 1 if level else 0
+        start = _now()
+        # The end of a pulse that is running, then the start of the next one.
+        while read() == level:
+            if (_now() - start) & 0xffffffff > timeout_us:
+                return None
+        while read() != level:
+            if (_now() - start) & 0xffffffff > timeout_us:
+                return None
+        start = _now()
+        while read() == level:
+            if (_now() - start) & 0xffffffff > timeout_us:
+                return None
+        return (_now() - start) & 0xffffffff
 
     def wait(self, edge=EDGE_BOTH, timeout=None, debounce=0.0):
         """Sleep until the level changes. timeout and debounce are in seconds.
 
-        Returns (EDGE_RISING or EDGE_FALLING, time in ns), or None after the
-        timeout. Changes between two calls are kept and returned by the next
-        calls, as long as edge and debounce stay the same: with new ones the
-        pin is asked for again, and a change in that moment is lost.
+        The pin becomes an input. Returns (EDGE_RISING or EDGE_FALLING, time
+        in ns), or None after the timeout. Changes between two calls are kept
+        and returned by the next calls, as long as edge and debounce stay the
+        same: with new ones the pin is asked for again, and a change in that
+        moment is lost.
         """
         watch = (edge, debounce)
         if self._watch != watch:
             self.close()
-            pull = PULL_KEEP if self.pull is None else self.pull
-            self._fd = gpio_watch(self.pin, edge, pull, int(debounce * 1e6))
+            self._fd = _watch(self.pin, edge, PULL_KEEP if self._pull is None else self._pull, int(debounce * 1e6))
             self._watch = watch
-        return gpio_wait(self._fd, -1 if timeout is None else int(timeout * 1000))
+        if timeout is not None and not _select.select((self._fd,), (), (), timeout)[0]:
+            return None
+        time_ns, kind = _struct.unpack_from("QI", _os.read(self._fd, 48))
+        return (EDGE_RISING if kind == 1 else EDGE_FALLING), time_ns
 
     def close(self):
+        """Stop watching for edges. The mode and the level of the pin stay."""
         fd = getattr(self, "_fd", -1)
         if fd >= 0:
             self._fd = -1
@@ -776,7 +782,7 @@ def _pwm_channel(pin):
     """The channel (0 or 1) and the pin function of a PWM pin."""
     try:
         return _PWM_PINS[pin]
-    except KeyError:
+    except (KeyError, TypeError):
         raise ValueError("PWM is on PWM_0, PWM_0_ALT, PWM_1 and PWM_1_ALT (GPIO 18, 12, 19 and 13)") from None
 
 
@@ -813,46 +819,48 @@ def _pwm_data(duty, steps):
     return 0 if duty <= 0 else steps if duty >= 1 else int(duty * steps + 0.5)
 
 
-def pwm_start(pin, hz, duty):
-    """Hardware PWM on a PWM pin. duty is 0.0 to 1.0."""
-    ch, alt = _pwm_channel(pin)
-    if not PWM_MIN_HZ <= hz <= PWM_MAX_HZ:
-        raise ValueError("the PWM frequency is %s to %s Hz" % (PWM_MIN_HZ, PWM_MAX_HZ))
-    _pwm_clock()
-    steps = int(PWM_CLOCK_HZ / hz + 0.5)
-    _pwm[(PWM_RNG2 if ch else PWM_RNG1) // 4] = steps
-    _pwm[(PWM_DAT2 if ch else PWM_DAT1) // 4] = _pwm_data(duty, steps)
-    gpio_mode(pin, alt)
-    # Mark-space mode and on, for this channel only.
-    _pwm[PWM_CTL // 4] = _pwm[PWM_CTL // 4] & ~(0xff << ch * 8) | (PWM_CTL_MSEN | PWM_CTL_PWEN) << ch * 8
-    delay_us(10)
-
-
-def pwm_duty(pin, duty):
-    ch, _ = _pwm_channel(pin)
-    _pwm[(PWM_DAT2 if ch else PWM_DAT1) // 4] = _pwm_data(duty, _pwm[(PWM_RNG2 if ch else PWM_RNG1) // 4])
-
-
-def pwm_stop(pin):
-    ch, _ = _pwm_channel(pin)
+def _pwm_off(pin):
+    ch, _ = _PWM_PINS[pin]
     _pwm[PWM_CTL // 4] = _pwm[PWM_CTL // 4] & ~(0xff << ch * 8)
     delay_us(10)
-    gpio_mode(pin, GPIO_IN)
+    _mode(pin, GPIO_IN)
+    _pwm_pins.discard(pin)
 
 
 class PWM(_Closing):
     """Hardware PWM on PWM_0, PWM_0_ALT, PWM_1 or PWM_1_ALT. duty is 0.0 to 1.0.
 
-    The two pins of a channel carry the same signal.
+    hz and duty can be set while it runs. The two pins of a channel carry the
+    same signal. close() stops it and makes the pin an input.
     """
 
-    __slots__ = ("pin", "hz", "_duty")
+    __slots__ = ("pin", "_ch", "_hz", "_duty")
 
     def __init__(self, pin=PWM_0, hz=1000.0, duty=0.0):
+        self._ch, alt = _pwm_channel(pin)
         self.pin = pin
-        self.hz = hz
         self._duty = duty
-        pwm_start(pin, hz, duty)
+        self.hz = hz
+        _mode(pin, alt)
+        _pwm_pins.add(pin)
+        # Mark-space mode and on, for this channel only.
+        shift = self._ch * 8
+        _pwm[PWM_CTL // 4] = _pwm[PWM_CTL // 4] & ~(0xff << shift) | (PWM_CTL_MSEN | PWM_CTL_PWEN) << shift
+        delay_us(10)
+
+    @property
+    def hz(self):
+        return self._hz
+
+    @hz.setter
+    def hz(self, hz):
+        if not PWM_MIN_HZ <= hz <= PWM_MAX_HZ:
+            raise ValueError("the PWM frequency is %s to %s Hz" % (PWM_MIN_HZ, PWM_MAX_HZ))
+        _pwm_clock()
+        steps = int(PWM_CLOCK_HZ / hz + 0.5)
+        _pwm[(PWM_RNG2 if self._ch else PWM_RNG1) // 4] = steps
+        _pwm[(PWM_DAT2 if self._ch else PWM_DAT1) // 4] = _pwm_data(self._duty, steps)
+        self._hz = hz
 
     @property
     def duty(self):
@@ -861,10 +869,11 @@ class PWM(_Closing):
     @duty.setter
     def duty(self, duty):
         self._duty = duty
-        pwm_duty(self.pin, duty)
+        _pwm[(PWM_DAT2 if self._ch else PWM_DAT1) // 4] = \
+            _pwm_data(duty, _pwm[(PWM_RNG2 if self._ch else PWM_RNG1) // 4])
 
     def close(self):
-        pwm_stop(self.pin)
+        _pwm_off(self.pin)
 
 
 class Servo(PWM):
@@ -1181,7 +1190,263 @@ class Display(_Closing):
         self.buffer.close()
 
 
-# ---- python3 -m oraspi ----
+# ---- Log: one line on stderr for each call ----
+
+_LOG_NAMES = ("DEBUG", "INFO ", "WARN ", "ERROR")
+_log_min = {"debug": LOG_LEVEL_DEBUG, "warn": LOG_LEVEL_WARN, "error": LOG_LEVEL_ERROR, "off": LOG_LEVEL_OFF}.get(
+    _os.environ.get("ORASPI_LOG", "").lower(), LOG_LEVEL_INFO)
+_log_program = None
+
+
+def log_level(level):
+    """Write the lines of this level and over only: LOG_LEVEL_DEBUG to LOG_LEVEL_OFF.
+
+    At the start the level is LOG_LEVEL_INFO, or the one that ORASPI_LOG names.
+    """
+    global _log_min
+    _log_min = level
+
+
+def _log(level, message, *values):
+    """A line like "2027-01-31 12:00:00.250 INFO  app: message". values fill the % places of message."""
+    global _log_program
+    if level < _log_min:
+        return
+    if _log_program is None:
+        import sys
+        name = _os.path.basename(getattr(sys, "argv", None) and sys.argv[0] or "") or "python"
+        _log_program = name[:-3] if name.endswith(".py") else name
+    if values:
+        try:
+            message = message % values
+        except (TypeError, ValueError):
+            # A log call must never stop the program.
+            message = "%s %r" % (message, values)
+    now = _time.time()
+    line = "%s.%03d %s %s: %s\n" % (_time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(now)),
+                                    int(now * 1000) % 1000, _LOG_NAMES[level], _log_program, message)
+    try:
+        # One write for a line: lines of several threads and programs do not mix.
+        _os.write(2, line.encode("utf-8", "replace"))
+    except OSError:
+        pass
+
+
+log_debug = _partial(_log, LOG_LEVEL_DEBUG)
+log_info = _partial(_log, LOG_LEVEL_INFO)
+log_warn = _partial(_log, LOG_LEVEL_WARN)
+log_error = _partial(_log, LOG_LEVEL_ERROR)
+
+# ---- Tasks: functions that run at the same time, each in a thread of its own ----
+
+_tasks = []
+_task_failed = False
+
+
+def _realtime(priority):
+    """Give the thread that calls a real-time priority, and keep the program in memory."""
+    import ctypes
+    libc = ctypes.CDLL(None)
+    libc.pthread_self.restype = ctypes.c_void_p
+    libc.pthread_setschedparam.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p)
+    param = ctypes.create_string_buffer(64)
+    _struct.pack_into("i", param, 0, priority)
+    # 1 is SCHED_FIFO: the thread runs until it waits, or one with a higher priority is ready.
+    error = libc.pthread_setschedparam(libc.pthread_self(), 1, param)
+    if error:
+        raise OSError(error, _os.strerror(error) + ": a real-time priority needs root")
+    # MCL_CURRENT | MCL_FUTURE: a step never waits for the SD card to bring a page back.
+    libc.mlockall(3)
+
+
+class Task(_Closing):
+    """A function that runs at the same time as the rest: Task(read_sensor, period_us=10000).
+
+    step(*args) is called every period_us on a fixed grid: the time that a
+    step takes does not move the next ones. With a period of 0 it is called
+    once, for a job that waits by itself.
+
+    priority 0 is a normal thread. 1 to TASK_PRIORITY_MAX is a real-time
+    thread: it runs before every normal program of the board and before the
+    tasks with a lower number, and the program is kept in memory. This needs
+    root. The kernel keeps 5% of the time for the rest, so the board still
+    answers when such a task never waits.
+
+    All tasks of a Python program share one interpreter: a step waits while
+    another thread calculates. With a real-time task in the program, such a
+    thread hands the interpreter over after 0.1 ms (sys.setswitchinterval).
+    Still expect a step to start some milliseconds late now and then, and
+    write a task that needs less in C (task_start in oraspi.h).
+
+    An error in a step is written to the log and ends the program: a task
+    that is gone must not go unseen. The tasks stop when the program ends
+    (app_run), or with close().
+    """
+    __slots__ = ("name", "period_us", "priority", "_step", "_args", "_thread", "_ready", "_error", "_stop",
+                 "_runs", "_missed", "_late", "_long")
+
+    def __init__(self, step, period_us=0, priority=0, name=None, args=()):
+        if not callable(step):
+            raise TypeError("the step of a task is a function")
+        if period_us < 0:
+            raise ValueError("the period is 0 or more microseconds, not %d" % period_us)
+        if not 0 <= priority <= TASK_PRIORITY_MAX:
+            raise ValueError("the priority is 0 to %d, not %d" % (TASK_PRIORITY_MAX, priority))
+        if len(_tasks) >= TASK_MAX:
+            import errno
+            raise OSError(errno.EAGAIN, "no more than %d tasks at once" % TASK_MAX)
+        import threading
+        self.name = name or getattr(step, "__name__", "task")
+        self.period_us = period_us
+        self.priority = priority
+        self._step = step
+        self._args = args
+        self._error = None
+        self._stop = False
+        self._runs = self._missed = self._late = self._long = 0
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._run, name=self.name, daemon=True)
+        self._thread.start()
+        # The step does not run before the priority is known to be set.
+        self._ready.wait()
+        if self._error:
+            self._thread.join()
+            raise self._error
+        _tasks.append(self)
+
+    def _run(self):
+        global _task_failed
+        try:
+            if self.priority:
+                import sys
+                _realtime(self.priority)
+                # A thread that calculates hands the interpreter over after 0.1 ms, not after 5 ms.
+                sys.setswitchinterval(min(sys.getswitchinterval(), 0.0001))
+        except OSError as e:
+            self._error = e
+            return
+        finally:
+            self._ready.set()
+        step, args, period, clock = self._step, self._args, self.period_us * 1000, _time.monotonic_ns
+        try:
+            due = clock()
+            while True:
+                start = clock()
+                step(*args)
+                end = clock()
+                self._runs += 1
+                if start - due > self._late:
+                    self._late = start - due
+                if end - start > self._long:
+                    self._long = end - start
+                if not period:
+                    return
+                due += period
+                if end >= due:
+                    lost = (end - due) // period + 1
+                    self._missed += lost
+                    due += lost * period
+                # In parts, so close() does not wait for a long period to end.
+                while not self._stop:
+                    wait = due - clock()
+                    if wait <= 0:
+                        break
+                    _time.sleep(min(wait, 100000000) / 1e9)
+                if self._stop:
+                    return
+        except BaseException as e:
+            import signal
+            import threading
+            import traceback
+            log_error("task %s stopped by %s: %s\n%s", self.name, type(e).__name__, e, traceback.format_exc().rstrip())
+            _task_failed = True
+            # The main thread ends where it is, also in the middle of a wait.
+            signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+
+    def stats(self):
+        """What the task did so far, as a dict.
+
+        runs: the steps that were run. missed: the periods that were lost,
+        because a step took too long or the task was held up. late_us_max:
+        the longest time between the moment of a step and its start.
+        run_us_max: the longest step.
+        """
+        return {"runs": self._runs, "missed": self._missed, "late_us_max": self._late // 1000,
+                "run_us_max": self._long // 1000}
+
+    def close(self):
+        """Stop after the step that runs now, and wait until it is done: two seconds at most."""
+        import threading
+        self._stop = True
+        if self._thread is not threading.current_thread():
+            self._thread.join(2.0)
+        if self in _tasks:
+            _tasks.remove(self)
+
+
+# ---- The program ----
+
+
+def _release():
+    """Give back what this program took: its tasks and PWM stop, its outputs become inputs, its watchdog stops."""
+    for task in tuple(_tasks):
+        task.close()
+    for give_back, taken in ((_pwm_off, _pwm_pins), (lambda pin: _mode(pin, GPIO_IN), _outputs)):
+        for pin in tuple(taken):
+            try:
+                give_back(pin)
+            except OSError:
+                pass
+    if _watchdog >= 0:
+        try:
+            watchdog_stop()
+        except OSError:
+            pass
+
+
+def app_run(main, *args):
+    """Run main(*args) as the program and end with its status. Write this as the last line.
+
+    However the program ends, its tasks are stopped and its hardware is
+    given back: the pins that it made outputs are inputs again, its PWM is
+    off and its watchdog is stopped.
+
+    - main returns: the status is what it returned, or 0.
+    - Ctrl-C or a stop signal (SIGTERM, as "dev service stop" sends): the
+      program ends where it is, "finally" and "with" blocks run, status 0.
+    - An error that nothing caught, in main or in a task: it is written to
+      the log with the place where it came from, status 1. A service is then
+      started again.
+
+    The watchdog is for a program that hangs, or ends with no chance to do
+    this: then the board restarts.
+    """
+    import signal
+    import sys
+
+    def stop(number, frame):
+        raise SystemExit(0)
+
+    stops = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    status = 1
+    try:
+        for number in stops:
+            signal.signal(number, stop)
+        status = main(*args)
+    except SystemExit as e:
+        status = e.code
+    except BaseException as e:
+        import traceback
+        log_error("stopped by %s: %s\n%s", type(e).__name__, e, traceback.format_exc().rstrip())
+    finally:
+        # Not stopped half way by a second signal.
+        for number in stops:
+            signal.signal(number, signal.SIG_IGN)
+        _release()
+    sys.exit(1 if _task_failed else status)
+
+
+# ---- python3 -m oraspi bench ----
 
 
 def _bench(pin):
@@ -1193,44 +1458,34 @@ def _bench(pin):
         led.on()
     a = micros()
     for _ in range(n):
-        gpio_write(pin, 1)
+        led.write(1)
     b = micros()
     for _ in range(n):
         led.read()
     c = micros()
-    for _ in range(n):
-        gpio_read(pin)
-    d = micros()
-    for name, us in (("Pin.on() and Pin.off()", a - start), ("gpio_write()", b - a),
-                     ("Pin.read()", c - b), ("gpio_read()", d - c)):
+    for name, us in (("Pin.on() and Pin.off()", a - start), ("Pin.write()", b - a), ("Pin.read()", c - b)):
         print("%-24s %4.0f thousand a second" % (name, n * 1000 / us))
 
 
 def _main(args):
     if args[:1] == ["bench"] and len(args) <= 2:
         if len(args) == 2:
-            pin = int(args[1])
-            print("GPIO%d becomes an output and ends as an input." % pin)
-            gpio_mode(pin, GPIO_OUT)
-            _bench(pin)
-            gpio_write(pin, 0)
-            gpio_mode(pin, GPIO_IN)
+            pin = Pin(int(args[1]), GPIO_OUT)
+            print("GPIO%d becomes an output and ends as an input." % pin.pin)
+            _bench(pin.pin)
+            pin.off()
+            pin.mode = GPIO_IN
         else:
             # No pin changes: the writes go through a mask with no bit. Only with a pin number one is set.
             pin = GPIO_26
-            _WRITE[pin] = ((GPCLR0 // 4, 0), (GPSET0 // 4, 0))
             _SET[pin] = _partial(_setitem, _gpio, GPSET0 // 4, 0)
+            _CLR[pin] = _partial(_setitem, _gpio, GPCLR0 // 4, 0)
             _bench(pin)
         return 0
-    if args:
-        print("usage: python3 -m oraspi [bench [PIN]]")
-        return 2
-    print("%s (%s), oraspi %s" % (BOARD_NAME, BOARD_SOC, ORASPI_VERSION))
-    names = {PIN_GND: "ground", PIN_3V3: "3.3 V", PIN_5V: "5 V"}
-    for left in range(1, BOARD_HEADER_PINS, 2):
-        a, b = (names.get(g, "GPIO_%d" % g) for g in (pin_to_gpio(left), pin_to_gpio(left + 1)))
-        print("%10s  %2d | %-2d  %s" % (a, left, left + 1, b))
-    return 0
+    print("oraspi %s for the %s (%s)" % (ORASPI_VERSION, BOARD_NAME, BOARD_SOC))
+    print("usage: python3 -m oraspi bench [PIN]    time the calls of a Pin")
+    print("The pins of the board, and what is on them: pins")
+    return 2 if args else 0
 
 
 if __name__ == "__main__":

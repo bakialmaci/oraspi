@@ -2,7 +2,7 @@ SUMMARY = "oraspi library for the pins and buses of the board (oraspi.h and oras
 LICENSE = "MIT"
 LIC_FILES_CHKSUM = "file://${COMMON_LICENSE_DIR}/MIT;md5=0835ade698e0bcf8506ecda2f7b4f302"
 
-SRC_URI = "file://oraspi.h file://oraspi.py file://pins.c file://Makefile"
+SRC_URI = "file://oraspi.h file://oraspi.py file://pins.c file://Makefile file://examples"
 S = "${UNPACKDIR}"
 
 # The registers and the header of the Raspberry Pi Zero W.
@@ -27,6 +27,9 @@ do_install() {
     # with its compiler, and installs oraspi.py for its Python.
     install -d ${D}${datadir}/oraspi/sdk
     install -m 0644 ${S}/oraspi.h ${S}/oraspi.py ${S}/pins.c ${S}/Makefile ${D}${datadir}/oraspi/sdk/
+    # The examples. "dev setup" copies them to /work/examples.
+    install -d ${D}${datadir}/oraspi/sdk/examples
+    install -m 0644 ${S}/examples/* ${D}${datadir}/oraspi/sdk/examples/
 }
 
 FILES:${PN} += "${datadir}/oraspi/sdk"

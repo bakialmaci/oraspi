@@ -20,6 +20,25 @@
  *         return 0;
  *     }
  *
+ * A program that runs for long has a log, and gives its hardware back when it
+ * ends, also after Ctrl-C or a crash:
+ *
+ *     static int app(void)
+ *     {
+ *         gpio_mode(GPIO_17, GPIO_OUT);
+ *         log_info("blinking on GPIO %d", GPIO_17);
+ *         while (app_running()) {
+ *             gpio_toggle(GPIO_17);
+ *             delay_ms(500);
+ *         }
+ *         return 0;
+ *     }
+ *
+ *     int main(void)
+ *     {
+ *         return app_run(app);
+ *     }
+ *
  * Build: gcc -O2 app.c -loraspi
  *
  * Or with no library at all: write "#define ORASPI_IMPLEMENTATION" before the
@@ -48,6 +67,13 @@
 #include <stdint.h>
 #include <sys/types.h>
 #include <unistd.h>
+
+/* The compiler checks the values of a log line against its format. */
+#if defined(__GNUC__)
+#define ORASPI_PRINTF(at, first) __attribute__((format(printf, at, first)))
+#else
+#define ORASPI_PRINTF(at, first)
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -351,18 +377,20 @@ extern volatile uint32_t *oraspi_clock;
 
 /* ---- GPIO ---- */
 
+/* A number over GPIO_MAX changes nothing: errno is EINVAL, and gpio_get_mode returns -1. */
 void gpio_mode(unsigned pin, int mode);
 int gpio_get_mode(unsigned pin);
 void gpio_pull(unsigned pin, int pull);
 
+/* These do not check the number: with any number they stay in the registers of the GPIO. */
 static inline void gpio_write(unsigned pin, int value)
 {
-    oraspi_gpio[(value ? GPSET0 : GPCLR0) / 4 + (pin >> 5)] = 1u << (pin & 31);
+    oraspi_gpio[(value ? GPSET0 : GPCLR0) / 4 + (pin >> 5 & 1)] = 1u << (pin & 31);
 }
 
 static inline int gpio_read(unsigned pin)
 {
-    return (oraspi_gpio[GPLEV0 / 4 + (pin >> 5)] >> (pin & 31)) & 1;
+    return (oraspi_gpio[GPLEV0 / 4 + (pin >> 5 & 1)] >> (pin & 31)) & 1;
 }
 
 static inline void gpio_toggle(unsigned pin)
@@ -520,6 +548,85 @@ int board_serial(char *serial, size_t size);
 /* The green LED: 1 on, 0 off, -1 back to what the kernel shows on it. */
 int led_set(int on);
 
+/* ---- Log: one line on stderr for each call ---- */
+
+/* Levels, for log_level. ORASPI_LOG in the environment sets the level by name: debug, info, warn, error or off. */
+#define LOG_LEVEL_DEBUG 0
+#define LOG_LEVEL_INFO 1
+#define LOG_LEVEL_WARN 2
+#define LOG_LEVEL_ERROR 3
+#define LOG_LEVEL_OFF 4
+
+/* Write the lines of this level and over only. At the start: LOG_LEVEL_INFO, or the one that ORASPI_LOG names. */
+void log_level(int level);
+/* A line like "2027-01-31 12:00:00.250 INFO  app: message". The format is that of printf. errno is kept. */
+void log_debug(const char *format, ...) ORASPI_PRINTF(1, 2);
+void log_info(const char *format, ...) ORASPI_PRINTF(1, 2);
+void log_warn(const char *format, ...) ORASPI_PRINTF(1, 2);
+void log_error(const char *format, ...) ORASPI_PRINTF(1, 2);
+
+/* ---- Tasks: functions that run at the same time, each in a thread of its own ---- */
+
+/* How many tasks at once, and the highest real-time priority. */
+#define TASK_MAX 16
+#define TASK_PRIORITY_MAX 99
+
+struct task_stats {
+    uint32_t runs;        /* the steps that were run */
+    uint32_t missed;      /* the periods that were lost: a step took too long, or the task was held up */
+    uint32_t late_us_max; /* the longest time between the moment of a step and its start */
+    uint32_t run_us_max;  /* the longest step */
+};
+
+/*
+ * Start a task: step(arg) is called every period_us on a fixed grid, so the
+ * time that a step takes does not move the next ones. With a period of 0 it
+ * is called once: such a task holds its own loop, with app_running as the
+ * condition. Returns the number of the task, or -1.
+ *
+ * priority 0 is a normal thread. 1 to TASK_PRIORITY_MAX is a real-time
+ * thread (SCHED_FIFO): it runs before every normal program of the board and
+ * before the tasks with a lower number, and the program is kept in memory,
+ * so a step never waits for the SD card. This needs root. The kernel keeps
+ * 5% of the time for the rest, so the board still answers when such a task
+ * never waits.
+ *
+ * A task has a stack of 256 KiB. Stop signals go to the main thread, never
+ * to a task. The tasks are stopped when app_run ends, before the hardware
+ * is given back.
+ */
+int task_start(const char *name, void (*step)(void *arg), void *arg, uint32_t period_us, int priority);
+/* What the task did so far. */
+int task_stats(int task, struct task_stats *stats);
+/* Stop after the step that runs now, and wait until it is done: two seconds at most. Its number is free then. */
+int task_stop(int task);
+
+/* ---- The program ---- */
+
+/*
+ * Run app() as the program and return its status: "return app_run(app);" is
+ * all of main. oraspi_init is called first.
+ *
+ * However the program ends, its tasks are stopped and its hardware is given
+ * back: the pins that it made outputs are inputs again, its PWM is off and
+ * its watchdog is stopped.
+ *
+ * - Ctrl-C or a stop signal (SIGTERM, as "dev service stop" sends): a wait
+ *   ends, and app_running returns 0, so the main loop ends. A second signal
+ *   ends a program that does not look.
+ * - A crash (a bad pointer and the like): one line says the signal, the
+ *   address and the place in the code, for "addr2line -e app PLACE". The
+ *   hardware is given back, then the program ends by that signal.
+ * - A write to a closed pipe or socket returns an error and does not end
+ *   the program.
+ *
+ * The watchdog is for a program that hangs, or ends with no chance to do
+ * this: then the board restarts.
+ */
+int app_run(int (*app)(void));
+/* 1 until Ctrl-C or a stop signal came: the condition of the main loop. */
+int app_running(void);
+
 #ifdef __cplusplus
 }
 #endif
@@ -534,13 +641,20 @@ int led_set(int on);
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <link.h>
 #include <poll.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <time.h>
+#include <ucontext.h>
 
 #include <linux/gpio.h>
 #include <linux/i2c-dev.h>
@@ -559,6 +673,28 @@ volatile uint32_t *oraspi_clock;
 
 /* The size of the file that takes the place of the chip (ORASPI_MEM). */
 #define ORASPI_MEM_SIZE 0x1000000
+
+/*
+ * Set by a stop signal, when the program runs in app_run. The handler writes
+ * it in one thread and the tasks read it in others.
+ */
+static int oraspi_stop;
+
+static inline int oraspi_stopped(void)
+{
+    return __atomic_load_n(&oraspi_stop, __ATOMIC_RELAXED);
+}
+
+static inline void oraspi_set_stop(int stop)
+{
+    __atomic_store_n(&oraspi_stop, stop, __ATOMIC_RELAXED);
+}
+/*
+ * What this program took, for app_run to give back: the pins that it made
+ * outputs and the pins with its PWM, one bit for each GPIO.
+ */
+static volatile uint32_t oraspi_outputs[2];
+static volatile uint32_t oraspi_pwm_pins;
 
 static volatile uint32_t *oraspi_map(int fd, off_t offset)
 {
@@ -684,7 +820,10 @@ void delay_us(unsigned us)
 
         ts.tv_sec = (us - 200) / 1000000u;
         ts.tv_nsec = (long)((us - 200) % 1000000u) * 1000L;
-        nanosleep(&ts, NULL);
+        /* After a signal the wait goes on, but not after a stop signal: the program is on its way out. */
+        while (nanosleep(&ts, &ts) < 0 && errno == EINTR)
+            if (oraspi_stopped())
+                return;
     }
     while (oraspi_now() - start < us)
         ;
@@ -706,11 +845,23 @@ void gpio_mode(unsigned pin, int mode)
     volatile uint32_t *reg = &oraspi_gpio[GPFSEL0 / 4 + pin / 10];
     unsigned shift = pin % 10 * 3;
 
+    if (pin > GPIO_MAX) {
+        errno = EINVAL;
+        return;
+    }
     *reg = (*reg & ~(7u << shift)) | ((uint32_t)mode & 7u) << shift;
+    if (mode == GPIO_OUT)
+        oraspi_outputs[pin >> 5] |= 1u << (pin & 31);
+    else
+        oraspi_outputs[pin >> 5] &= ~(1u << (pin & 31));
 }
 
 int gpio_get_mode(unsigned pin)
 {
+    if (pin > GPIO_MAX) {
+        errno = EINVAL;
+        return -1;
+    }
     return (int)(oraspi_gpio[GPFSEL0 / 4 + pin / 10] >> pin % 10 * 3 & 7u);
 }
 
@@ -718,6 +869,10 @@ void gpio_pull(unsigned pin, int pull)
 {
     if (pull < 0)
         return;
+    if (pin > GPIO_MAX) {
+        errno = EINVAL;
+        return;
+    }
     /* The chip takes the setting on a clock pulse of 150 cycles or more. */
     oraspi_gpio[GPPUD / 4] = (uint32_t)pull;
     delay_us(5);
@@ -989,6 +1144,7 @@ int pwm_start(unsigned pin, double hz, double duty)
     oraspi_pwm[(ch ? PWM_RNG2 : PWM_RNG1) / 4] = range;
     oraspi_pwm[(ch ? PWM_DAT2 : PWM_DAT1) / 4] = oraspi_pwm_data(duty, range);
     gpio_mode(pin, alt);
+    oraspi_pwm_pins |= 1u << pin;
     /* Mark-space mode and on, for this channel only. */
     oraspi_pwm[PWM_CTL / 4] = (oraspi_pwm[PWM_CTL / 4] & ~(0xffu << ch * 8)) |
                               (uint32_t)(PWM_CTL_MSEN | PWM_CTL_PWEN) << ch * 8;
@@ -1015,6 +1171,7 @@ int pwm_stop(unsigned pin)
     oraspi_pwm[PWM_CTL / 4] &= ~(0xffu << ch * 8);
     delay_us(10);
     gpio_mode(pin, GPIO_IN);
+    oraspi_pwm_pins &= ~(1u << pin);
     return 0;
 }
 
@@ -1315,7 +1472,8 @@ int watchdog_stop(void)
     int fd = oraspi_watchdog;
     ssize_t n;
 
-    if (oraspi_no_watchdog())
+    /* Not on a PC. Asked there with no call that a signal handler must not make. */
+    if (fd < 0 && oraspi_no_watchdog())
         return 0;
     /* The kernel stops the watchdog only when "V" comes before the close. */
     oraspi_watchdog = -1;
@@ -1366,6 +1524,498 @@ int led_set(int on)
     if (oraspi_write_text(LED_ACT "/trigger", "none") < 0)
         return -1;
     return oraspi_write_text(LED_ACT "/brightness", on ? "1" : "0");
+}
+
+/* ---- Log ---- */
+
+static int oraspi_log_min = -1;
+
+void log_level(int level)
+{
+    oraspi_log_min = level;
+}
+
+static void oraspi_log(int level, const char *format, va_list values)
+{
+    static const char names[][6] = { "DEBUG", "INFO ", "WARN ", "ERROR" };
+    char line[1024];
+    struct timespec now;
+    struct tm tm;
+    size_t n;
+    ssize_t done;
+    int length, err = errno;
+
+    if (oraspi_log_min < 0) {
+        const char *name = getenv("ORASPI_LOG");
+
+        oraspi_log_min = !name ? LOG_LEVEL_INFO : !strcasecmp(name, "debug") ? LOG_LEVEL_DEBUG :
+                         !strcasecmp(name, "warn") ? LOG_LEVEL_WARN : !strcasecmp(name, "error") ? LOG_LEVEL_ERROR :
+                         !strcasecmp(name, "off") ? LOG_LEVEL_OFF : LOG_LEVEL_INFO;
+    }
+    if (level < oraspi_log_min)
+        return;
+    clock_gettime(CLOCK_REALTIME, &now);
+    localtime_r(&now.tv_sec, &tm);
+    n = strftime(line, sizeof line, "%Y-%m-%d %H:%M:%S", &tm);
+    n += (size_t)snprintf(line + n, sizeof line - n, ".%03d %s %.64s: ", (int)(now.tv_nsec / 1000000), names[level],
+                          program_invocation_short_name);
+    /* Room is kept for the end of the line. */
+    length = vsnprintf(line + n, sizeof line - n - 1, format, values);
+    if (length < 0)
+        length = 0;
+    if ((size_t)length > sizeof line - n - 2) {
+        /* Too long for one line of the log: cut, with a mark. */
+        n = sizeof line - 2;
+        memcpy(line + n - 3, "...", 3);
+    } else {
+        n += (size_t)length;
+    }
+    line[n++] = '\n';
+    /* One write for a line: lines of several threads and programs do not mix. */
+    done = write(2, line, n);
+    (void)done;
+    errno = err;
+}
+
+void log_debug(const char *format, ...)
+{
+    va_list values;
+
+    va_start(values, format);
+    oraspi_log(LOG_LEVEL_DEBUG, format, values);
+    va_end(values);
+}
+
+void log_info(const char *format, ...)
+{
+    va_list values;
+
+    va_start(values, format);
+    oraspi_log(LOG_LEVEL_INFO, format, values);
+    va_end(values);
+}
+
+void log_warn(const char *format, ...)
+{
+    va_list values;
+
+    va_start(values, format);
+    oraspi_log(LOG_LEVEL_WARN, format, values);
+    va_end(values);
+}
+
+void log_error(const char *format, ...)
+{
+    va_list values;
+
+    va_start(values, format);
+    oraspi_log(LOG_LEVEL_ERROR, format, values);
+    va_end(values);
+}
+
+/* ---- Tasks ---- */
+
+#define ORASPI_TASK_STACK (256 * 1024)
+
+struct oraspi_task {
+    pthread_t thread;
+    pthread_mutex_t lock;
+    pthread_cond_t wake;
+    void (*step)(void *arg);
+    void *arg;
+    int64_t period_ns;
+    int priority;
+    int used;
+    int stop;
+    /* What the start of the thread says: -1 not yet, 0 good, or the error. */
+    int error;
+    struct task_stats stats;
+    char name[16];
+    /* For the crash handler, which must also run when the stack of the task is full. */
+    char handler_stack[16384];
+};
+
+static struct oraspi_task oraspi_tasks[TASK_MAX];
+static pthread_mutex_t oraspi_tasks_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int64_t oraspi_ns(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+static uint32_t oraspi_longest(uint32_t so_far, int64_t ns)
+{
+    int64_t us = ns / 1000;
+
+    return us > UINT32_MAX ? UINT32_MAX : us > (int64_t)so_far ? (uint32_t)us : so_far;
+}
+
+/* The steps of a task, until it is stopped. */
+static void oraspi_task_steps(struct oraspi_task *task)
+{
+    struct timespec until;
+    int64_t due, start, end, lost;
+    int stop;
+
+    due = oraspi_ns();
+    do {
+        start = oraspi_ns();
+        task->step(task->arg);
+        end = oraspi_ns();
+        pthread_mutex_lock(&task->lock);
+        task->stats.runs++;
+        task->stats.late_us_max = oraspi_longest(task->stats.late_us_max, start - due);
+        task->stats.run_us_max = oraspi_longest(task->stats.run_us_max, end - start);
+        stop = !task->period_ns;
+        if (!stop) {
+            due += task->period_ns;
+            if (end >= due) {
+                lost = (end - due) / task->period_ns + 1;
+                task->stats.missed += (uint32_t)lost;
+                due += lost * task->period_ns;
+            }
+            until.tv_sec = (time_t)(due / 1000000000);
+            until.tv_nsec = (long)(due % 1000000000);
+            /* Until the moment of the next step, or until task_stop wakes it. */
+            while (!(stop = task->stop || oraspi_stopped()))
+                if (pthread_cond_timedwait(&task->wake, &task->lock, &until) == ETIMEDOUT)
+                    break;
+        }
+        pthread_mutex_unlock(&task->lock);
+    } while (!stop);
+}
+
+static void *oraspi_task_main(void *data)
+{
+    struct oraspi_task *task = (struct oraspi_task *)data;
+    struct sched_param param;
+    sigset_t stops;
+    stack_t stack;
+    int error = 0;
+
+    /* Stop signals go to the main thread: its wait ends, and no step is cut in two. */
+    sigemptyset(&stops);
+    sigaddset(&stops, SIGINT);
+    sigaddset(&stops, SIGTERM);
+    sigaddset(&stops, SIGHUP);
+    pthread_sigmask(SIG_BLOCK, &stops, NULL);
+    stack.ss_sp = task->handler_stack;
+    stack.ss_size = sizeof task->handler_stack;
+    stack.ss_flags = 0;
+    sigaltstack(&stack, NULL);
+    pthread_setname_np(pthread_self(), task->name);
+    if (task->priority) {
+        memset(&param, 0, sizeof param);
+        param.sched_priority = task->priority;
+        error = pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
+        if (!error)
+            mlockall(MCL_CURRENT | MCL_FUTURE);
+    }
+    pthread_mutex_lock(&task->lock);
+    task->error = error;
+    pthread_cond_broadcast(&task->wake);
+    pthread_mutex_unlock(&task->lock);
+    if (!error)
+        oraspi_task_steps(task);
+    /* The stack of the handler belongs to the number of the task, which the next task may get. */
+    stack.ss_flags = SS_DISABLE;
+    sigaltstack(&stack, NULL);
+    return NULL;
+}
+
+static struct oraspi_task *oraspi_task_of(int number)
+{
+    int used = 0;
+
+    if (number >= 0 && number < TASK_MAX) {
+        pthread_mutex_lock(&oraspi_tasks_lock);
+        used = oraspi_tasks[number].used;
+        pthread_mutex_unlock(&oraspi_tasks_lock);
+    }
+    if (!used) {
+        errno = EINVAL;
+        return NULL;
+    }
+    return &oraspi_tasks[number];
+}
+
+int task_start(const char *name, void (*step)(void *arg), void *arg, uint32_t period_us, int priority)
+{
+    struct oraspi_task *task;
+    pthread_mutexattr_t inherit;
+    pthread_condattr_t clock;
+    pthread_attr_t attr;
+    int number, error;
+
+    if (!step || priority < 0 || priority > TASK_PRIORITY_MAX) {
+        errno = EINVAL;
+        return -1;
+    }
+    pthread_mutex_lock(&oraspi_tasks_lock);
+    for (number = 0; number < TASK_MAX && oraspi_tasks[number].used; number++)
+        ;
+    if (number == TASK_MAX) {
+        pthread_mutex_unlock(&oraspi_tasks_lock);
+        errno = EAGAIN;
+        return -1;
+    }
+    task = &oraspi_tasks[number];
+    task->step = step;
+    task->arg = arg;
+    task->period_ns = (int64_t)period_us * 1000;
+    task->priority = priority;
+    task->stop = 0;
+    task->error = -1;
+    memset(&task->stats, 0, sizeof task->stats);
+    snprintf(task->name, sizeof task->name, "%s", name ? name : "task");
+    /* A task with a low priority that holds the lock is not kept from the processor by one in the middle. */
+    pthread_mutexattr_init(&inherit);
+    pthread_mutexattr_setprotocol(&inherit, PTHREAD_PRIO_INHERIT);
+    pthread_mutex_init(&task->lock, &inherit);
+    pthread_mutexattr_destroy(&inherit);
+    /* The clock of the grid: it never jumps when the time of the day is set. */
+    pthread_condattr_init(&clock);
+    pthread_condattr_setclock(&clock, CLOCK_MONOTONIC);
+    pthread_cond_init(&task->wake, &clock);
+    pthread_condattr_destroy(&clock);
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, ORASPI_TASK_STACK);
+    error = pthread_create(&task->thread, &attr, oraspi_task_main, task);
+    pthread_attr_destroy(&attr);
+    if (!error) {
+        /* The step does not run before the priority is known to be set. */
+        pthread_mutex_lock(&task->lock);
+        while (task->error < 0)
+            pthread_cond_wait(&task->wake, &task->lock);
+        error = task->error;
+        pthread_mutex_unlock(&task->lock);
+        if (error)
+            pthread_join(task->thread, NULL);
+    }
+    if (error) {
+        pthread_cond_destroy(&task->wake);
+        pthread_mutex_destroy(&task->lock);
+    } else {
+        task->used = 1;
+    }
+    pthread_mutex_unlock(&oraspi_tasks_lock);
+    if (error) {
+        errno = error;
+        return -1;
+    }
+    return number;
+}
+
+int task_stats(int number, struct task_stats *stats)
+{
+    struct oraspi_task *task = oraspi_task_of(number);
+
+    if (!task)
+        return -1;
+    pthread_mutex_lock(&task->lock);
+    *stats = task->stats;
+    pthread_mutex_unlock(&task->lock);
+    return 0;
+}
+
+int task_stop(int number)
+{
+    struct oraspi_task *task = oraspi_task_of(number);
+    struct timespec until;
+    int error;
+
+    if (!task)
+        return -1;
+    if (pthread_equal(pthread_self(), task->thread)) {
+        errno = EDEADLK;
+        return -1;
+    }
+    pthread_mutex_lock(&task->lock);
+    task->stop = 1;
+    pthread_cond_broadcast(&task->wake);
+    pthread_mutex_unlock(&task->lock);
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += 2;
+    error = pthread_timedjoin_np(task->thread, NULL, &until);
+    if (error) {
+        /* A step that does not return: the task keeps its number, so nothing of it is used again. */
+        errno = error;
+        return -1;
+    }
+    pthread_cond_destroy(&task->wake);
+    pthread_mutex_destroy(&task->lock);
+    pthread_mutex_lock(&oraspi_tasks_lock);
+    task->used = 0;
+    pthread_mutex_unlock(&oraspi_tasks_lock);
+    return 0;
+}
+
+/* ---- The program ---- */
+
+/* Give back what this program took. Made of calls that a signal handler may make. */
+static void oraspi_release(void)
+{
+    unsigned pin;
+
+    if (!oraspi_gpio)
+        return;
+    for (pin = 0; pin <= GPIO_MAX; pin++) {
+        if (pin < 32 && (oraspi_pwm_pins >> pin & 1)) {
+            oraspi_pwm[PWM_CTL / 4] &= ~(0xffu << (pin == PWM_1 || pin == PWM_1_ALT ? 8 : 0));
+            oraspi_pwm_pins &= ~(1u << pin);
+            gpio_mode(pin, GPIO_IN);
+        }
+        if (oraspi_outputs[pin >> 5] >> (pin & 31) & 1)
+            gpio_mode(pin, GPIO_IN);
+    }
+    if (oraspi_watchdog >= 0)
+        watchdog_stop();
+}
+
+/* The end of the program: the tasks first, so none of them writes to a pin that was given back. */
+static void oraspi_end(void)
+{
+    int number;
+
+    oraspi_set_stop(1);
+    /* A number without a task is refused, and nothing happens. */
+    for (number = 0; number < TASK_MAX; number++)
+        task_stop(number);
+    oraspi_release();
+}
+
+int app_running(void)
+{
+    return !oraspi_stopped();
+}
+
+static void oraspi_on_stop(int sig)
+{
+    /* The second time: the program does not look at app_running. */
+    if (oraspi_stopped()) {
+        oraspi_release();
+        _exit(128 + sig);
+    }
+    oraspi_set_stop(1);
+}
+
+/* Where the program is in memory: an address in its code less this is the place that addr2line takes. */
+static uintptr_t oraspi_code_base;
+
+static int oraspi_find_code_base(struct dl_phdr_info *info, size_t size, void *data)
+{
+    (void)size;
+    (void)data;
+    oraspi_code_base = (uintptr_t)info->dlpi_addr;
+    /* The first one is the program itself. */
+    return 1;
+}
+
+static char *oraspi_put(char *at, const char *text, size_t most)
+{
+    while (*text && most--)
+        *at++ = *text++;
+    return at;
+}
+
+static char *oraspi_put_hex(char *at, uintptr_t value)
+{
+    int shift = (int)sizeof value * 8 - 4;
+
+    while (shift > 0 && !(value >> shift & 15))
+        shift -= 4;
+    *at++ = '0';
+    *at++ = 'x';
+    for (; shift >= 0; shift -= 4)
+        *at++ = "0123456789abcdef"[value >> shift & 15];
+    return at;
+}
+
+/* A crash. Only calls that a signal handler may make: the memory of the program may be damaged. */
+static void oraspi_on_crash(int sig, siginfo_t *info, void *context)
+{
+    const ucontext_t *uc = (const ucontext_t *)context;
+    char line[192], *at = line;
+    uintptr_t code = 0;
+    ssize_t done;
+
+#if defined(__arm__)
+    code = (uintptr_t)uc->uc_mcontext.arm_pc;
+#elif defined(__aarch64__)
+    code = (uintptr_t)uc->uc_mcontext.pc;
+#elif defined(__x86_64__)
+    code = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+#else
+    (void)uc;
+#endif
+    at = oraspi_put(at, "ERROR ", 6);
+    at = oraspi_put(at, program_invocation_short_name, 64);
+    at = oraspi_put(at, ": stopped by ", 16);
+    at = oraspi_put(at, sig == SIGSEGV ? "SIGSEGV" : sig == SIGBUS ? "SIGBUS" : sig == SIGFPE ? "SIGFPE" :
+                        sig == SIGILL ? "SIGILL" : "SIGABRT", 8);
+    /* abort and a failed assert come from the program itself: they have no address. */
+    if (sig != SIGABRT) {
+        at = oraspi_put(at, " at address ", 16);
+        at = oraspi_put_hex(at, (uintptr_t)info->si_addr);
+        at = oraspi_put(at, ", code ", 8);
+        at = oraspi_put_hex(at, code - oraspi_code_base);
+    }
+    *at++ = '\n';
+    done = write(2, line, (size_t)(at - line));
+    (void)done;
+    oraspi_release();
+    /* This handler is off now (SA_RESETHAND): the signal ends the program as it would have. */
+    raise(sig);
+}
+
+int app_run(int (*app)(void))
+{
+    static const int stops[] = { SIGINT, SIGTERM, SIGHUP };
+    static const int crashes[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT };
+    static char handler_stack[32768];
+    static int at_exit;
+    struct sigaction sa;
+    stack_t stack;
+    size_t i;
+    int status;
+
+    if (oraspi_init() < 0) {
+        log_error("no way to the registers of the chip (%s). Run as root on the board.", strerror(errno));
+        return 1;
+    }
+    oraspi_set_stop(0);
+    memset(&sa, 0, sizeof sa);
+    sigemptyset(&sa.sa_mask);
+    /* Not SA_RESTART: a call that waits returns, so the main loop gets to app_running. */
+    sa.sa_handler = oraspi_on_stop;
+    for (i = 0; i < sizeof stops / sizeof stops[0]; i++)
+        sigaction(stops[i], &sa, NULL);
+    signal(SIGPIPE, SIG_IGN);
+
+    /* A stack of its own for the handler: it also runs when the stack of the program is full. */
+    stack.ss_sp = handler_stack;
+    stack.ss_size = sizeof handler_stack;
+    stack.ss_flags = 0;
+    sigaltstack(&stack, NULL);
+    dl_iterate_phdr(oraspi_find_code_base, NULL);
+    memset(&sa, 0, sizeof sa);
+    sigemptyset(&sa.sa_mask);
+    sa.sa_sigaction = oraspi_on_crash;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+    for (i = 0; i < sizeof crashes / sizeof crashes[0]; i++)
+        sigaction(crashes[i], &sa, NULL);
+
+    /* Also when the program ends with exit(). */
+    if (!at_exit) {
+        at_exit = 1;
+        atexit(oraspi_end);
+    }
+    status = app();
+    oraspi_end();
+    return status;
 }
 
 #ifdef __cplusplus

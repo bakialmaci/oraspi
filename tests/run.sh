@@ -61,10 +61,60 @@ python3 -B tests/test_oraspi.py
 # With liboraspi.so: the pulse functions go through C.
 ORASPI_MEM="$tmp/mem" LD_LIBRARY_PATH="$tmp/root/usr/lib" PYTHONPATH=$SDK python3 -B -c '
 import oraspi
-assert oraspi.gpio_pulse_in(oraspi.GPIO_26, 1, 20000) is None
-oraspi.gpio_pulse(oraspi.GPIO_26, 100)
+pin = oraspi.Pin(oraspi.GPIO_26)
+assert pin.pulse_in(1, 20000) is None
+pin.pulse(100)
 assert oraspi._lib, "liboraspi.so was not loaded"'
 ORASPI_MEM="$tmp/mem" PYTHONPATH=$SDK python3 -B -m oraspi bench > /dev/null
+
+echo "Examples"
+python3 -B tests/test_examples.py
+make -s -C "$tmp/sdk/examples" CFLAGS="-O2 $WARN -I$tmp/root/usr/include" LDFLAGS="-L$tmp/root/usr/lib"
+for example in MCP3008 DHT22 TASKS; do
+    gcc -std=c11 -O2 $WARN -D$example -I "$tmp/root/usr/include" -I $SDK/examples tests/test_examples.c \
+        -o "$tmp/test_example" "$tmp/root/usr/lib/liboraspi.a" -lm
+    ORASPI_MEM="$tmp/mem" "$tmp/test_example"
+done
+# A C example as a program: it runs without a sensor, and a stop signal ends it with status 0.
+ORASPI_MEM="$tmp/mem" ORASPI_LOG=off LD_LIBRARY_PATH="$tmp/root/usr/lib" "$tmp/sdk/examples/humidity_dht22" &
+example=$!
+sleep 1
+kill -TERM $example
+wait $example
+
+echo "dev"
+# The part of dev that copies the examples to /work, with folders of the test.
+sed -n '/^examples_sync() {$/,/^}$/p' layers/meta-oraspi/recipes-core/oraspi-dev/files/dev > "$tmp/sync.sh"
+(
+    # shellcheck source=/dev/null
+    . "$tmp/sync.sh"
+    is() {
+        if [ "$1" != "$2" ]; then
+            echo "examples_sync: $3: \"$1\", not \"$2\""
+            exit 1
+        fi
+    }
+    first=$tmp/first second=$tmp/second mine=$tmp/work/examples
+    mkdir "$first" "$second"
+    for name in same.py changed.py removed.py updated.py; do echo one > "$first/$name"; done
+    examples_sync "$first" "$mine"
+    is "$(ls "$mine" | tr '\n' ' ')" "changed.py removed.py same.py updated.py " "the first copy"
+    echo mine > "$mine/changed.py"
+    echo mine > "$mine/own.py"
+    rm "$mine/removed.py"
+    echo one > "$second/same.py"
+    for name in changed.py removed.py updated.py new.py; do echo two > "$second/$name"; done
+    # Twice: the second time must not undo the first.
+    for again in 1 2; do
+        examples_sync "$second" "$mine"
+        is "$(cat "$mine/changed.py")" mine "a file that the user changed"
+        is "$(cat "$mine/own.py")" mine "a file of the user"
+        is "$(cat "$mine/updated.py")" two "a file that is as it came"
+        is "$(cat "$mine/new.py")" two "a new file"
+        is "$(cat "$mine/same.py")" one "a file that did not change"
+        is "$(ls "$mine" | tr '\n' ' ')" "changed.py new.py own.py same.py updated.py " "a file that the user removed, try $again"
+    done
+)
 
 echo "The oraspi command"
 python3 -B tests/test_menu.py
