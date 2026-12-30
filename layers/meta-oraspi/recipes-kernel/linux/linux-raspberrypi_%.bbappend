@@ -11,6 +11,11 @@ SRC_URI += "file://no-module-compress.cfg"
 SRC_URI += "file://fast.cfg"
 DEPENDS += "lz4-native"
 
+# Real time: full preemption, so a task with a real-time priority is held up
+# less by the system calls of other programs (measured on the board, see
+# docs/sdk.md).
+SRC_URI += "file://realtime.cfg"
+
 # The SD slot has no write-protect switch: say so in the device tree, so the
 # kernel does not warn about it at boot.
 SRC_URI += "file://0001-ARM-dts-bcm2708-rpi-SD-slot-has-no-write-protect-switch.patch"
