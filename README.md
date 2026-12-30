@@ -19,8 +19,18 @@ and one file for Python. It builds in Docker.**
   and [oraspi.py](layers/meta-oraspi/recipes-core/oraspi-sdk/files/oraspi.py)
   have the same names: `GPIO_17`, `PIN_11`, `I2C_1`, `SPI_0_CS0`, `PWM_0`,
   and every register as the BCM2835 datasheet names it.
+- **Programs that end safely.** A log with time and level, and `app_run`:
+  after Ctrl-C, a stop signal, an error or a crash, the pins of the program
+  are inputs again, its PWM is off and its watchdog is stopped.
+- **Real-time tasks.** `task_start` calls a function every period with a
+  real-time priority, on a kernel with full preemption, and counts every
+  period that was lost.
+- **Examples that are whole programs.** An OLED and an LCD display, pressure,
+  motion, GPS, distance, humidity, analog inputs, a thermostat, a fan, a web
+  API and MQTT: [one file each](layers/meta-oraspi/recipes-core/oraspi-sdk/files/examples/README.md),
+  in `/work/examples` on the board.
 - **Development on the board.** gcc, Python, pip and git in `dev`, and your
-  programs run as services.
+  programs run as services that are started again when they end.
 - **Tested without a board.** The library runs on a PC against a file in the
   place of the chip, so your programs and the tests of this project do too.
 
@@ -48,8 +58,8 @@ Put the SD card in the reader of your computer and write the image, once:
 ```
 
 It works on Linux, macOS and Windows. Only SD cards and USB drives are offered,
-never the disk of the computer. The image holds the Wi-Fi key hash and your SSH
-key: do not share it. Raspberry Pi Imager works too ("Use custom", no OS
+never the disk of the computer. The image, the update file (`out/*.ota`) and
+the card hold the Wi-Fi key hash and your SSH key: do not share them. Raspberry Pi Imager works too ("Use custom", no OS
 customisation, the file `out/oraspi-raspberrypi0-wifi.wic.xz`).
 
 From then on no card reader is needed:
@@ -117,7 +127,8 @@ The library is two files, and each one is complete by itself:
 
 Both are in `dev` with nothing to install. GPIO, PWM and the microsecond
 clock use the registers of the chip. I2C, SPI, the serial port, edge events
-and the watchdog use the Linux drivers.
+and the watchdog use the Linux drivers. What a function does in C, an object
+does in Python: there is one way to do each thing.
 
 ```python
 from oraspi import *
@@ -154,6 +165,29 @@ int main(void)
 }
 ```
 
+A program that runs for long has a log, tasks, and an end that leaves the
+hardware safe:
+
+```python
+from oraspi import *
+
+def sample():
+    log_info("the chip is at %.1f C", board_temperature())
+
+def main():
+    led = Pin(GPIO_17, GPIO_OUT)
+    Task(sample, period_us=5000000)             # every 5 s, next to the loop below
+    while True:
+        led.toggle()
+        delay_ms(500)
+
+app_run(main)       # Ctrl-C, a stop signal or an error: the pin is an input again
+```
+
+In C the same parts are `log_info`, `task_start`, `app_run` and
+`app_running`. A crash of a C program writes one line with the place in the
+code, and still gives the pins back.
+
 ```sh
 ./oraspi dev gcc -O2 app.c -loraspi -o app
 ./oraspi dev python3 app.py
@@ -177,14 +211,31 @@ Measured on the board:
 
 | | C | Python |
 |---|---|---|
-| GPIO write | 61 million a second | 200 thousand a second with `Pin.on()`, 115 thousand with `gpio_write()` |
-| GPIO read | 20 million a second | 110 thousand a second with `Pin.read()`, 90 thousand with `gpio_read()` |
-| Start | `pins` is a 34 kB program | `import oraspi` takes 70 ms |
+| GPIO write | 61 million a second | 217 thousand a second with `Pin.on()`, 130 thousand with `Pin.write(value)` |
+| GPIO read | 20 million a second | 123 thousand a second with `Pin.read()` |
+| A real-time task at 1 kHz for a minute, processor and SD card busy | No period lost. The latest start of a step: 0.74 ms. | No period lost while the other threads of the program wait. More in [docs/sdk.md](docs/sdk.md). |
+| Start | `pins` is a 42 kB program | `import oraspi` takes 73 ms |
 
-Use C where every microsecond counts. In Python, `gpio_pulse` and
-`gpio_pulse_in` time a pulse in C, and `Pin.wait` sleeps until an edge comes,
+Use C where every microsecond counts. In Python, `Pin.pulse` and
+`Pin.pulse_in` time a pulse in C, and `Pin.wait` sleeps until an edge comes,
 so a waiting program uses no CPU. PWM comes from the hardware: it stays exact
 while your program does other work. One SPI transfer can be 65536 bytes.
+
+### Examples
+
+Type `dev` on the board and you are in `/work`, with the examples in
+`/work/examples`:
+
+```sh
+./oraspi dev python3 examples/display_ssd1306.py    # from the PC
+dev python3 examples/gps_nmea.py                    # on the board
+```
+
+Each one is a whole program in one file, with the wiring at its top: the
+driver of the chip, the checks of what comes from outside, the log, and a
+clean end. [The list](layers/meta-oraspi/recipes-core/oraspi-sdk/files/examples/README.md)
+says what each one shows. A file that you change or remove in
+`/work/examples` stays as you left it when the board gets an update.
 
 ### The pins tool
 
@@ -225,6 +276,7 @@ Without that variable the library touches memory only on a Raspberry Pi.
 | Base | Yocto 6.0 "wrynose" LTS and meta-raspberrypi, pinned in [layers.conf](layers.conf). Machine `raspberrypi0-wifi`, tuned for ARM1176JZF-S with hardware floating point. |
 | Init | busybox init with mdev. No systemd, no udev. |
 | Speed | The SSH server and Wi-Fi start first: the board answers about 5.5 s after a reset (2.6 s of that is the Raspberry Pi firmware). `performance` CPU governor (always 1 GHz), LZ4 kernel without tracing, no splash, no boot delay, quiet kernel, 16 MB for the GPU, one device tree. The last Wi-Fi channel is tried first, and the board takes the address of its last DHCP lease at once, while DHCP goes on. |
+| Real time | A kernel with full preemption and high resolution timers. A task in C with a real-time priority at 1 kHz lost no period in the tests and started less than 1 ms late, also with the processor and the SD card busy (numbers in [docs/sdk.md](docs/sdk.md)). This is Linux, not a hard real-time system. |
 | Pins and buses | GPIO, hardware PWM, I2C, SPI, UART, 1-Wire, Bluetooth and USB, chosen in `./oraspi menu`. Their drivers load after SSH is up, so they do not make the board reachable later. |
 | Network | wpa_supplicant, DHCP (udhcpc), IPv6, ntpd. Wi-Fi power save is off, so SSH reacts at once. `oraspi-names` answers for `pizero.local`. |
 | SSH | dropbear. Key login only, or also the password of root when `ORASPI_ROOT_PASSWORD` is set in `.env`. |
@@ -284,6 +336,23 @@ dev service stop blink            # also: start, restart, remove
 
 Services are kept in `/data/services`, so updates keep them.
 
+A service that ends is started again after 2 s. While it keeps ending
+early, the wait doubles up to a minute, and each end is a line in its log
+with the status. The log is 1 MiB at most, with the 1 MiB before it in
+`log.old`: a service cannot fill the card. `dev service stop` sends a stop
+signal first, so a program in `app_run` gives its pins back.
+
+## What keeps the board running
+
+| Case | What happens |
+|---|---|
+| Your program crashes or ends with an error | Its pins are given back (`app_run`), and its service starts it again |
+| Your program hangs | With `watchdog_start` in it, the board restarts when the feeding stops |
+| The memory is full | The kernel is told to end a service first, then a program started with `dev`, before a part of the system |
+| The kernel stops with a panic | The board restarts after 5 s |
+| An update does not start, or cannot be reached | The board goes back to the system before it (see below) |
+| The power is cut | `/boot` is read-only and the logs are in RAM. An update is written to the other system, never to the one that runs. |
+
 ## Development on the board
 
 The main system stays small. The tools are in an Alpine Linux system in
@@ -296,7 +365,10 @@ The main system stays small. The tools are in an Alpine Linux system in
 ./oraspi dev tcpdump -i wlan0
 ```
 
-On the board the command is `dev`. `/work` in the environment is `/data/work`
+On the board the command is `dev`, from any folder: it always leads to
+`/work`. In the environment it does the same. On the PC, a link to `oraspi`
+in a folder of your `PATH` (`ln -s "$PWD/oraspi" ~/.local/bin/oraspi`) makes
+`oraspi dev` work from any folder too. `/work` in the environment is `/data/work`
 on the main system. The Python virtual environment `/work/env` is active, so
 `python3` and `pip` use it. `apk add NAME` installs one more package by hand.
 Starting a command costs little: `dev` itself adds about 0.04 s on the board.
@@ -314,7 +386,8 @@ library, which takes about half a minute on the board.
 A new card has no `/data`. The first boot makes partition 4 over the free space
 of the card and an ext4 file system on it. A `/data` that is there already is
 kept. Flashing the card again removes partition 4 from the table, but the next
-boot finds the file system by its label (`data`) and keeps it.
+boot finds the file system by its label (`data`) and keeps it. So before you
+give a card away, erase all of it, not only the first part.
 
 ## How updates work
 
@@ -364,9 +437,12 @@ The tests run on a PC in under a minute, with no board and no Docker. They
 need gcc and python3. They build `oraspi.h` as C99, C11 and C++17 with
 warnings as errors, check every register that the C and the Python library
 write (against a file in the place of the chip), check that both files hold
-the same names and tables, and drive the settings menu through a terminal of
-its own, with a `.env` of the test, in each of dash, bash and the busybox
-shell that the computer has.
+the same names and tables, and that a program ends with its pins given back
+after a stop signal, an error and a crash. They run the examples against the
+values of the datasheets, with objects of the test in the place of the bus,
+the sensor, the display and the MQTT broker. And they drive the settings
+menu through a terminal of its own, with a `.env` of the test, in each of
+dash, bash and the busybox shell that the computer has.
 
 ## License
 

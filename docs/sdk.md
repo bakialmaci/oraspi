@@ -5,10 +5,16 @@ The hardware of the Raspberry Pi Zero W in two files:
 - [oraspi.h](../layers/meta-oraspi/recipes-core/oraspi-sdk/files/oraspi.h) for C and C++
 - [oraspi.py](../layers/meta-oraspi/recipes-core/oraspi-sdk/files/oraspi.py) for Python
 
-Each file is complete by itself, and both have the same names. A program
-that uses `GPIO_17`, `I2C_1` or `gpio_write` reads the same in both
-languages. The files are the reference: every name has its comment there.
-This page is the overview.
+Each file is complete by itself, and both are one library: the same
+constants, the same parts, the same behaviour. What a function does in C
+(`gpio_write`, `i2c_open`, `task_start`), an object does in Python (`Pin`,
+`I2C`, `Task`). There is one way to do each thing in each language. The
+files are the reference: every name has its comment there. This page is the
+overview.
+
+[The examples](../layers/meta-oraspi/recipes-core/oraspi-sdk/files/examples/README.md)
+show the library at work: a display, sensors, a web API, MQTT and real-time
+tasks, one file each. On the board they are in `/work/examples`.
 
 ## Using it
 
@@ -42,9 +48,15 @@ Rules that hold for both files:
   does this.
 - In C a function returns -1 on an error, with `errno` set. In Python an
   error is an `OSError`, or a `ValueError` for a wrong pin or value.
-- In C the GPIO calls do not check the pin number, to stay fast. Use the
-  names. Python checks it.
-- The functions are not made for use from several threads at once.
+- In C, `gpio_write` and `gpio_read` do not check the pin number, to stay
+  fast. With any number they stay inside the registers of the GPIO.
+  `gpio_mode`, `gpio_get_mode` and `gpio_pull` refuse a number over
+  `GPIO_MAX`. Python checks every number.
+- With several tasks: a write or a read of a level is one access to a
+  register, and safe from any task. The mode and the pull of pins are
+  changed in steps: do that from one task, or before the tasks start. A bus
+  handle can be used from several tasks: the kernel does one transfer at a
+  time.
 
 ## Names of the board
 
@@ -66,42 +78,41 @@ Rules that hold for both files:
 
 ## GPIO
 
-| Call | What it does |
-|---|---|
-| `gpio_mode(pin, mode)` | `GPIO_IN`, `GPIO_OUT`, or `GPIO_ALT0` to `GPIO_ALT5` |
-| `gpio_get_mode(pin)` | The mode a pin has now |
-| `gpio_pull(pin, pull)` | `PULL_UP`, `PULL_DOWN`, `PULL_OFF`. `PULL_KEEP` changes nothing. |
-| `gpio_write(pin, value)` | High or low |
-| `gpio_read(pin)` | 1 or 0 |
-| `gpio_toggle(pin)` | The other level |
-| `gpio_set_mask(mask)`, `gpio_clear_mask(mask)` | GPIO 0 to 31 in one access: one bit for each pin |
-| `gpio_read_all()` | The levels of GPIO 0 to 31 as one number |
-| `gpio_pulse(pin, us)` | High for a number of microseconds, then low. Does not sleep. |
-| `gpio_pulse_in(pin, level, timeout_us)` | The length of the next pulse in microseconds. -1 (Python: `None`) on a timeout. |
-| `gpio_watch(pin, edges, pull, debounce_us)` | Edge events from the kernel. Returns a file descriptor: close it to stop. |
-| `gpio_wait(fd, timeout_ms)` | Sleeps until an edge comes. `EDGE_RISING`, `EDGE_FALLING`, or 0 (Python: `None`) on a timeout. |
-| `pin_to_gpio(position)`, `gpio_to_pin(pin)` | Between header positions and GPIO numbers |
-| `gpio_alt_name(pin, mode)` | The datasheet name of a function, like "SDA1" |
-| `gpio_reset_pull(pin)` | The pull a pin has after a reset |
-| `gpio_consumer(pin, name, size)` | C only: the name of the kernel driver that holds a pin |
-
-`gpio_wait` also gives the time of the edge in nanoseconds: in C through
-its last argument, in Python as the second part of the result.
-
-Python has a class for one pin:
+| C | Python | What it does |
+|---|---|---|
+| `gpio_mode(pin, mode)`, `gpio_get_mode(pin)` | `Pin(pin, mode)`, `pin.mode` | `GPIO_IN`, `GPIO_OUT`, or `GPIO_ALT0` to `GPIO_ALT5` |
+| `gpio_pull(pin, pull)` | `Pin(pin, pull=...)`, `pin.pull` | `PULL_UP`, `PULL_DOWN`, `PULL_OFF`. `PULL_KEEP` changes nothing. |
+| `gpio_write(pin, value)` | `pin.write(value)`, `pin.on()`, `pin.off()` | High or low |
+| `gpio_read(pin)` | `pin.read()` | 1 or 0 |
+| `gpio_toggle(pin)` | `pin.toggle()` | The other level |
+| `gpio_pulse(pin, us)` | `pin.pulse(us)` | High for a number of microseconds, then low. Does not sleep. |
+| `gpio_pulse_in(pin, level, timeout_us)` | `pin.pulse_in(level, timeout_us)` | The length of the next pulse in microseconds. -1 (Python: `None`) on a timeout. |
+| `gpio_watch(pin, edges, pull, debounce_us)`, `gpio_wait(fd, timeout_ms, &time_ns)` | `pin.wait(edge, timeout, debounce)` | Sleeps in the kernel until an edge comes. `EDGE_RISING` or `EDGE_FALLING` with the time of the edge, or 0 (Python: `None`) on a timeout. |
+| `gpio_set_mask(mask)`, `gpio_clear_mask(mask)` | the same | GPIO 0 to 31 in one access: one bit for each pin |
+| `gpio_read_all()` | the same | The levels of GPIO 0 to 31 as one number |
+| `pin_to_gpio(position)`, `gpio_to_pin(pin)` | the same | Between header positions and GPIO numbers |
+| `gpio_alt_name(pin, mode)` | the same | The datasheet name of a function, like "SDA1" |
+| `gpio_reset_pull(pin)` | the same | The pull a pin has after a reset |
+| `gpio_consumer(pin, name, size)` | | C only: the name of the kernel driver that holds a pin |
 
 ```python
 led = Pin(GPIO_17, GPIO_OUT, value=0)       # the level is set before the pin becomes an output
 led.on(); led.off(); led.toggle()
-led.write(1); led.value = 0
+led.write(1)
 
 button = Pin(GPIO_27, GPIO_IN, pull=PULL_UP)
-button.read()                               # also: button.value
+button.read()
 edge = button.wait(EDGE_FALLING, timeout=5, debounce=0.01)      # None after 5 s
 ```
 
-`Pin(GPIO_14)` with no mode leaves the pin as it is. `on()`, `off()` and
-`read()` are the fastest calls in Python.
+```c
+gpio_mode(GPIO_17, GPIO_OUT);
+gpio_write(GPIO_17, 1);
+```
+
+`Pin(GPIO_14)` with no mode leaves the pin as it is. `on()`, `off()`,
+`write()` and `read()` are made when the pin is made, with the register and
+the bit of the pin in them: they are the fastest calls in Python.
 
 ## Time
 
@@ -118,12 +129,13 @@ two clock reads of the measurement in it.
 
 Hardware PWM, so the signal stays exact while the program does other work.
 
-| Call | What it does |
-|---|---|
-| `pwm_start(pin, hz, duty)` | Start a channel. `duty` is 0.0 to 1.0, `hz` is `PWM_MIN_HZ` to `PWM_MAX_HZ`. |
-| `pwm_duty(pin, duty)` | Change the duty of a running channel |
-| `pwm_stop(pin)` | Stop it. The pin becomes an input. |
-| `servo_write(pin, degrees)` | C: turn a hobby servo to 0 to 180 degrees |
+| C | Python | What it does |
+|---|---|---|
+| `pwm_start(pin, hz, duty)` | `PWM(pin, hz, duty)` | Start a channel. `duty` is 0.0 to 1.0, `hz` is `PWM_MIN_HZ` to `PWM_MAX_HZ`. |
+| `pwm_duty(pin, duty)` | `pwm.duty = 0.8` | Change the duty of a running channel |
+| `pwm_start` again | `pwm.hz = 2000` | Another frequency. The duty stays. |
+| `pwm_stop(pin)` | `pwm.close()` | Stop it. The pin becomes an input. |
+| `servo_write(pin, degrees)` | `Servo(pin).angle = 90` | Turn a hobby servo to 0 to 180 degrees |
 
 ```python
 fan = PWM(PWM_0, hz=25000, duty=0.4)
@@ -201,6 +213,165 @@ with I2C(I2C_1) as bus, PWM(PWM_0, hz=1000, duty=0.5):
     print(bus.scan())
 ```
 
+## Log
+
+One line on stderr for each call, with the time, the level and the name of
+the program. A service keeps these lines in its log (`dev service log NAME`).
+
+```
+2027-01-31 12:00:00.250 INFO  thermostat: relay on at 20.44 C
+2027-01-31 12:00:07.012 WARN  thermostat: no reading from the sensor
+```
+
+| Call | What it does |
+|---|---|
+| `log_debug`, `log_info`, `log_warn`, `log_error` | Write a line. The message is a format with its values, as `printf` takes them. |
+| `log_level(level)` | Write this level and over only: `LOG_LEVEL_DEBUG`, `LOG_LEVEL_INFO`, `LOG_LEVEL_WARN`, `LOG_LEVEL_ERROR`, `LOG_LEVEL_OFF` |
+
+```python
+log_info("%.1f cm", distance)
+log_warn("no answer from the sensor at 0x%02x (%s)", addr, error)
+```
+
+At the start the level is info. `ORASPI_LOG=debug` (or `info`, `warn`,
+`error`, `off`) in the environment sets it without a change of the program.
+A line is written with one call of the kernel, so lines of several tasks
+and programs do not mix. A log call never stops the program: a message
+that cannot be made is written as it is, and in C a line that is too long
+is cut. In C `errno` is the same after the call.
+
+## The program: a safe end
+
+`app_run` runs the main function of a program and makes its end safe,
+however it ends.
+
+```python
+def main():
+    relay = Pin(GPIO_17, GPIO_OUT)
+    while True:
+        ...
+
+app_run(main)
+```
+
+```c
+static int app(void)
+{
+    gpio_mode(GPIO_17, GPIO_OUT);
+    while (app_running()) {
+        ...
+    }
+    return 0;
+}
+
+int main(void)
+{
+    return app_run(app);
+}
+```
+
+| The program ends by | What happens |
+|---|---|
+| The end of its main function | Status as returned |
+| Ctrl-C, or a stop signal as `dev service stop` sends | Python: `finally` and `with` blocks run. C: a wait ends and `app_running()` returns 0, so the loop ends. A second signal ends a C program that does not look. |
+| An error that nothing caught (Python) | One log line with the place, status 1 |
+| A crash, like a bad pointer (C) | One log line with the signal, the address and the place in the code. The program still ends by that signal. |
+
+In every case the tasks of the program are stopped first. Then its
+hardware is given back: the pins that it made outputs are inputs again, its
+PWM is off and its watchdog is stopped. So a motor or a relay does not stay
+on behind a program that is gone. A pin that the program did not set is
+not touched.
+
+The line of a crash names the place in the program:
+
+```
+ERROR app: stopped by SIGSEGV at address 0x0, code 0x2593
+$ addr2line -f -e app 0x2593
+read_sensor
+app.c:5
+```
+
+Build with `-g` for the file and the line. Two cases are left to other
+guards, on purpose. A program that ends with no chance to do this (the
+kernel ends it when the memory is full) is started again by its service.
+A program that hangs is what the watchdog is for: `watchdog_start`, and the
+board restarts when the feeding stops.
+
+## Tasks: several things at once, some in real time
+
+A task is a function that the library calls every period, in a thread of
+its own, while the rest of the program goes on.
+
+```c
+static void control(void *arg)      /* every millisecond */
+{
+    ...
+}
+
+task_start("control", control, NULL, 1000, 80);
+```
+
+```python
+Task(read_sensor, period_us=100000)                 # every 100 ms
+Task(control, period_us=1000, priority=80)
+```
+
+| C | Python | What it does |
+|---|---|---|
+| `task_start(name, step, arg, period_us, priority)` | `Task(step, period_us, priority, name, args)` | Start a task. Returns its number (Python: the object). |
+| `task_stats(task, &stats)` | `task.stats()` | `runs`, `missed`, `late_us_max`, `run_us_max` |
+| `task_stop(task)` | `task.close()` | Stop after the step that runs now, and wait for it |
+
+- The steps are on a fixed grid: the time that a step takes does not move
+  the next ones. A step that takes longer than its period loses the periods
+  that came in that time. They are counted in `missed`, so a loop that
+  cannot keep its rate is seen, not guessed.
+- `priority` 0 is a normal thread. 1 to `TASK_PRIORITY_MAX` (99) is a
+  real-time priority: the task runs before every normal program of the
+  board and before the tasks with a lower number. The program is then kept
+  in memory, so a step does not wait for the SD card. This needs root.
+- With a period of 0 the step is called once. Such a task holds its own
+  loop.
+- The kernel keeps 5% of the time for normal programs. So a real-time task
+  that never waits slows the board down, but does not lock you out.
+- Up to `TASK_MAX` (16) tasks at once. They end with the program, before
+  the hardware is given back.
+- In Python an error in a step ends the program, with the name of the task
+  in the log. A task that is gone must not go unseen.
+
+What to expect on this board. Linux here is not a hard real-time system:
+no time is promised. The kernel of the image is built with full preemption
+and high resolution timers. Measured on a Pi Zero W with a task in C at
+1 kHz and priority 80, for 60 seconds each:
+
+| | latest start of a step | lost periods |
+|---|---|---|
+| Board idle | 0.17 ms | none of 61 thousand |
+| Processor and SD card busy with other programs | 0.74 ms | none of 61 thousand |
+
+`examples/realtime_tasks.c` prints these numbers for your board. In all
+runs of the tests the latest start stayed under 1 ms. Full preemption helps
+most next to programs that make many system calls: 6% of the steps started
+more than 0.1 ms late then, against 21% with voluntary preemption, the
+usual setting. With the SD card busy it changes nothing: that delay comes
+from the driver of the card.
+
+In Python all tasks of a program share one interpreter, so a step waits
+while another thread calculates. With a real-time task in the program, such
+a thread hands the interpreter over after 0.1 ms. Measured with a task at
+1 kHz and priority 80, for 10 seconds each: while the other threads waited,
+no period was lost and the latest start was 0.64 ms. Next to a thread that
+calculated all the time, the share of lost periods went from 0.1% to 13%
+between runs, and a step started up to 11 ms late. So in Python let the
+other threads wait (a sleep, a read), or give the task a period well over
+those 11 ms. Write a loop that needs more in C.
+
+Between tasks, share data under a lock (`pthread_mutex_t` in C,
+`threading.Lock` in Python). A real-time task should not wait for a slower
+one: `examples/realtime_tasks.c` shows a control loop that takes the last
+value when the lock is held.
+
 ## The registers
 
 Both files hold the register blocks of the BCM2835 and the offsets and bits
@@ -225,7 +396,6 @@ The tests of this project work this way (`tests/run.sh`).
 
 ```sh
 ORASPI_MEM=/tmp/chip python3 app.py
-python3 -m oraspi                   # the header, as text
 ```
 
 The file takes the place of the registers only. The watchdog is not started
@@ -242,11 +412,10 @@ Measured on the board (Pi Zero W, 1 GHz):
 
 | | C | Python |
 |---|---|---|
-| `gpio_write` | 61 million a second | 115 thousand a second |
-| `Pin.on()`, `Pin.off()` | | 200 thousand a second |
-| `gpio_read` | 20 million a second | 90 thousand a second |
-| `Pin.read()` | | 110 thousand a second |
-| `import oraspi` | | 70 ms |
+| A write: `gpio_write`, `Pin.on()` | 61 million a second | 217 thousand a second |
+| A write with a value: `Pin.write(value)` | | 130 thousand a second |
+| A read: `gpio_read`, `Pin.read()` | 20 million a second | 123 thousand a second |
+| `import oraspi` | | 73 ms |
 
 `pins bench` and `python3 -m oraspi bench` measure this on your board. They
 change no pin. With a GPIO number (`pins bench 17`) the test runs on that
@@ -254,8 +423,8 @@ pin, which then becomes an output for the time of the test.
 
 In C the GPIO calls are inline: a write is one store to a register. In
 Python a call costs some microseconds on this processor, whatever it does.
-So for a pulse or a protocol with exact timing, use `gpio_pulse` and
-`gpio_pulse_in` (they run in C when `liboraspi.so` is there, as it is in
+So for a pulse or a protocol with exact timing, use `Pin.pulse` and
+`Pin.pulse_in` (they run in C when `liboraspi.so` is there, as it is in
 `dev`), hardware PWM, or a C program. The first call of one of the two
 loads that library, which takes about 0.1 s on the board. Make one call
 at the start of the program if the first pulse must not be missed.
@@ -269,6 +438,9 @@ The two files grow together:
   `# ---- Name ----`).
 - A constant goes into both files. `tests/test_oraspi.py` fails when a name
   or a value is in one file and not in the other.
+- A function of C has a form in Python: the same name, or a member of an
+  object. The same test checks this, and that Python has no function for
+  what an object does. One way to do each thing.
 - In C, a name that a program should not use starts with `oraspi_`. In
   Python it starts with `_`.
 - Add the registers a new part writes to the tests: `tests/test_oraspi.c`
