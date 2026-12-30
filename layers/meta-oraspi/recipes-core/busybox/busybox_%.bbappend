@@ -21,6 +21,11 @@ do_install:append() {
     rm -r ${D}${sysconfdir}/mdev
 }
 
+# No setuid program: every login is root already, so nothing needs to become
+# root, and the name service, which runs as "nobody", has no way to.
+SRC_URI += "file://no-suid.cfg"
+BUSYBOX_SPLIT_SUID = "0"
+
 # init: no "init started" and "starting pid" lines on the console. Errors from
 # init still go to the console.
 SRC_URI += "file://init-quiet.cfg"

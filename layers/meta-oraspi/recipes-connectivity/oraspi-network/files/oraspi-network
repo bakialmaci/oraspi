@@ -54,8 +54,8 @@ wifi() {
     freq=$(cat $FREQ_FILE 2> /dev/null)
     case "$freq" in
     [0-9][0-9][0-9][0-9])
-        sed "s/^network={\$/&\n    scan_freq=$freq/" $WPA_CONF > $RUN/wpa_supplicant-wlan0.conf
-        chmod 600 $RUN/wpa_supplicant-wlan0.conf
+        # The file holds the key of the network: never readable by others, not for a moment.
+        (umask 077 && sed "s/^network={\$/&\n    scan_freq=$freq/" $WPA_CONF > $RUN/wpa_supplicant-wlan0.conf)
         wpa_supplicant -B -i wlan0 -c $RUN/wpa_supplicant-wlan0.conf -P $WPA_PID
         # The access point may have changed its channel: scan them all.
         if ! wait_link 40; then

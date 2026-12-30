@@ -31,7 +31,8 @@ int main(void)
         return 1;
     }
     close(fd);
-    if (msg[1] != RESPONSE_SUCCESS) {
+    /* The firmware marks a tag that it knows: an older one without tryboot leaves it as it was sent. */
+    if (msg[1] != RESPONSE_SUCCESS || !(msg[4] & RESPONSE_SUCCESS)) {
         fprintf(stderr, "oraspi-tryboot: the firmware did not accept the request\n");
         return 1;
     }

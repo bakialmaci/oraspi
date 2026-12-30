@@ -164,7 +164,7 @@ def main():
         fail("ORASPI_WIFI_SSID is missing or longer than 32 bytes")
     if not 8 <= len(psk) <= 63:
         fail("ORASPI_WIFI_PSK is missing or not 8 to 63 characters")
-    if len(country) != 2 or not country.isalpha():
+    if len(country) != 2 or not (country.isascii() and country.isalpha()):
         fail("ORASPI_WIFI_COUNTRY must be two letters")
     if not pubkey.startswith(("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-")):
         fail("ORASPI_SSH_AUTHORIZED_KEY is missing or not a public key line")

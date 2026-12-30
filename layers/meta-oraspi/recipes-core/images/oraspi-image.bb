@@ -101,6 +101,7 @@ oraspi_check_rootfs() {
              /usr/sbin/oraspi-ota /usr/sbin/oraspi-tryboot /etc/init.d/oraspi-ota \
              /usr/sbin/oraspi-names /usr/bin/dev /usr/sbin/oraspi-datapart /sbin/mkfs.ext4 \
              /usr/bin/pins /usr/share/oraspi/sdk/oraspi.h /usr/share/oraspi/sdk/oraspi.py \
+             /usr/share/oraspi/sdk/examples/README.md /usr/share/oraspi/sdk/examples/Makefile \
              /etc/oraspi-features.conf; do
         p=${IMAGE_ROOTFS}$f
         # Follow a link inside the image. Links can be absolute.
@@ -113,4 +114,7 @@ oraspi_check_rootfs() {
         fi
         [ -f "$p" ] || bbfatal "The image has no $f: the board would not boot, not be reachable, not take updates, not make /data or have no library."
     done
+    # Nothing in the image runs with more rights than the user who starts it.
+    setuid=$(find ${IMAGE_ROOTFS} -type f -perm /6000)
+    [ -z "$setuid" ] || bbfatal "The image has setuid or setgid programs: $setuid"
 }

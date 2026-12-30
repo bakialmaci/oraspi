@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #define MDNS_ADDR "224.0.0.251"
@@ -99,6 +100,25 @@ static int local_addr(const struct sockaddr_in *peer, struct in_addr *out)
     return r;
 }
 
+/* True when the sender is on the network of the interface with our address. */
+static int on_link(const struct in_addr *from, const struct in_addr *me)
+{
+    struct ifaddrs *list, *i;
+    int found = 0;
+
+    if (getifaddrs(&list) < 0)
+        return 0;
+    for (i = list; i && !found; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !i->ifa_netmask)
+            continue;
+        if (((struct sockaddr_in *)i->ifa_addr)->sin_addr.s_addr != me->s_addr)
+            continue;
+        found = !((from->s_addr ^ me->s_addr) & ((struct sockaddr_in *)i->ifa_netmask)->sin_addr.s_addr);
+    }
+    freeifaddrs(list);
+    return found;
+}
+
 static size_t put16(unsigned char *p, unsigned v)
 {
     p[0] = v >> 8;
@@ -168,6 +188,9 @@ static void mdns(int s)
     }
     if (!first || local_addr(&from, &me) < 0)
         return;
+    /* Names of the local network are for the local network: no answer goes to an address behind a router. */
+    if (!on_link(&from.sin_addr, &me))
+        return;
 
     /* A sender that is not an mDNS responder gets a plain DNS answer back. */
     int legacy = ntohs(from.sin_port) != MDNS_PORT;
@@ -226,6 +249,8 @@ int main(void)
 {
     char host[64];
     struct pollfd fd;
+    struct timespec now;
+    time_t joined = 0;
     unsigned char ttl = 255;
     size_t n;
 
@@ -251,7 +276,12 @@ int main(void)
     setsockopt(fd.fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
 
     for (;;) {
-        join(fd.fd);
+        /* Every two seconds, however many packets come. */
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (!joined || now.tv_sec - joined >= 2) {
+            join(fd.fd);
+            joined = now.tv_sec ? now.tv_sec : 1;
+        }
         if (poll(&fd, 1, 2000) > 0 && (fd.revents & POLLIN))
             mdns(fd.fd);
     }

@@ -40,8 +40,8 @@ static int fail(const char *what)
 int main(void)
 {
     unsigned char mbr[512], *e, *p4 = mbr + 446 + 3 * 16;
-    uint64_t bytes, last, end = 0;
-    uint32_t start, size;
+    uint64_t bytes, start, last, end = 0;
+    uint32_t size;
     int fd, i;
 
     fd = open(DISK, O_RDWR | O_CLOEXEC);
@@ -61,22 +61,25 @@ int main(void)
             if ((uint64_t)get32(e + 8) + get32(e + 12) > end)
                 end = (uint64_t)get32(e + 8) + get32(e + 12);
         }
+        /* A table that says more than the card holds is damaged: nothing is written by it. */
+        if (end > bytes / 512)
+            return fail("A partition of the card ends after the end of the card.");
         start = (end + ALIGN - 1) / ALIGN * ALIGN;
         /* An MBR entry ends below 2 TiB. */
         last = bytes / 512;
         if (last > UINT32_MAX)
             last = UINT32_MAX;
         last = last / ALIGN * ALIGN;
-        if (last < (uint64_t)start + 64 * ALIGN)
+        if (last < start + 64 * ALIGN)
             return fail("The card has less than 256 MiB free after partition 3.");
-        size = last - start;
+        size = (uint32_t)(last - start);
 
         memset(p4, 0, 16);
         /* No CHS address: the firmware and Linux use the LBA fields. */
         p4[1] = p4[5] = 0xfe;
         p4[2] = p4[3] = p4[6] = p4[7] = 0xff;
         p4[4] = 0x83;
-        put32(p4 + 8, start);
+        put32(p4 + 8, (uint32_t)start);
         put32(p4 + 12, size);
         if (pwrite(fd, mbr, sizeof(mbr), 0) != sizeof(mbr) || fsync(fd) < 0) {
             perror("oraspi-datapart: write " DISK);
