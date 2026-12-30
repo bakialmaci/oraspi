@@ -7,7 +7,17 @@
 # network. Run "./oraspi help" for the list of commands.
 # shellcheck disable=SC2034,SC2154 # many variables are set and read by name, with eval
 set -e
-cd "$(dirname "$0")"
+# The folder of the project, also when this file was started through a link:
+# with a link to it in a folder of PATH, "oraspi dev" works from anywhere.
+self=$0
+while [ -L "$self" ]; do
+    link=$(readlink "$self")
+    case "$link" in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+    esac
+done
+cd "$(dirname "$self")"
 
 MACHINE=raspberrypi0-wifi
 IMAGE=oraspi-builder

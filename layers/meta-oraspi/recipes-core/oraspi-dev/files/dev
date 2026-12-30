@@ -6,6 +6,8 @@
 #
 #   dev              open a shell in /work, with the Python environment active
 #   dev CMD [ARG]    run one command in /work, for example: dev gcc a.c
+#                    /work/examples holds the examples of the library: a file
+#                    that you change or remove there stays as you left it.
 #   dev setup        make the environment, or bring it up to date after a
 #                    change of the settings (also runs at boot)
 #   dev status       show the state of the environment
@@ -13,7 +15,9 @@
 #                    but not /work/env.
 #
 # Services: programs that start at every boot and are started again when
-# they stop. They run in /work like "dev CMD".
+# they stop. They run in /work like "dev CMD". A service that ends at once is
+# started again after 2 s, then 4 s and so on up to a minute. Its log is 1 MiB
+# at most, with the 1 MiB before it in log.old.
 #
 #   dev service                    list the services
 #   dev service add NAME CMD       save a service and start it
@@ -29,7 +33,8 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/oraspi-dev.conf
 # The features of the image, with the packages they need (oraspi-config).
 FEATURES_CONF=/etc/oraspi-features.conf
-# Sources of the oraspi library: oraspi.h, oraspi.py and the pins tool.
+# Sources of the oraspi library: oraspi.h, oraspi.py, the pins tool, and the
+# examples in examples/.
 SDK=/usr/share/oraspi/sdk
 PART=/dev/mmcblk0p4
 DATA=/data
@@ -42,6 +47,7 @@ SUMFILE=/run/oraspi-dev.sum
 LOCK=/run/oraspi-dev.lock
 # One folder for each service: cmd (the command) and log.
 SVC=$DATA/services
+LOG_MAX=1048576
 # The process numbers of the running services.
 RUN=/run/oraspi-services
 
@@ -83,16 +89,56 @@ slurp() {
 # worked out again unless the kept one is newer than each of the files. The
 # shell compares whole seconds, so a file of the same second counts as new.
 conf_sum() {
+    files=
+    for f in $CONF $FEATURES_CONF $SDK/* $SDK/examples/*; do
+        [ ! -f $f ] || files="$files $f"
+    done
     fresh=1
     [ -s $SUMFILE ] || fresh=
-    for f in $CONF $FEATURES_CONF $SDK/*; do
+    for f in $files; do
         [ $SUMFILE -nt $f ] || fresh=
     done
     if [ -z "$fresh" ]; then
-        cat $CONF $FEATURES_CONF $SDK/* | sha256sum | cut -d' ' -f1 > $SUMFILE.$$
+        # shellcheck disable=SC2086 # a list of files
+        cat $files | sha256sum | cut -d' ' -f1 > $SUMFILE.$$
         mv $SUMFILE.$$ $SUMFILE
     fi
     read -r SUM < $SUMFILE
+}
+
+# Copy the examples of the library to a folder of the user, and keep what the
+# user did there: a file that was changed or removed in the folder is left as
+# it is. The file .shipped in the folder holds the checksum of each example
+# as it came.
+examples_sync() {
+    src=$1
+    dest=$2
+    list=$dest/.shipped
+    mkdir -p $dest
+    : > $list.new
+    for f in $src/*; do
+        [ -f $f ] || continue
+        name=${f##*/}
+        new=$(sha256sum < $f)
+        new=${new%% *}
+        was=
+        if [ -f $list ]; then
+            while read -r sum n; do
+                if [ "$n" = "$name" ]; then was=$sum; fi
+            done < $list
+        fi
+        if [ -e $dest/$name ]; then
+            have=$(sha256sum < $dest/$name)
+            have=${have%% *}
+            # Replaced only when it is still as it came.
+            if [ "$have" = "$was" ] && [ "$have" != "$new" ]; then cp $f $dest/$name; fi
+        elif [ -z "$was" ]; then
+            # New in this version. One that came before and is gone was removed by the user.
+            cp $f $dest/$name
+        fi
+        echo "$new $name" >> $list.new
+    done
+    mv $list.new $list
 }
 
 ready() {
@@ -168,6 +214,8 @@ env_vars() {
     export HOME=/root
     export PATH=/work/env/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     export VIRTUAL_ENV=/work/env
+    # Read by a shell that is used by hand: it makes "dev" lead to /work there too.
+    export ENV=/etc/dev-shell
     # Alpine does not know every terminal name (nano needs one it knows).
     TERM=${TERM:-dumb}
     [ -e "$R/etc/terminfo/${TERM%"${TERM#?}"}/$TERM" ] || TERM=xterm-256color
@@ -210,6 +258,14 @@ setup() {
     for py in /usr/bin/python3 /work/env/bin/python3; do
         chroot $R $py -c 'import site; open(site.getsitepackages()[0] + "/oraspi.pth", "w").write("/usr/lib/oraspi\n")'
     done
+    cat > $R/etc/dev-shell << 'EOF'
+# In the environment "dev" does what it does outside: it leads to /work, or
+# runs a command there.
+dev() {
+    if [ $# -eq 0 ]; then cd /work; else (cd /work && "$@"); fi
+}
+EOF
+    examples_sync $SDK/examples $WORK/examples
     conf_sum
     echo "$SUM" > $STAMP
     sync
@@ -252,7 +308,15 @@ cmd_reset() {
     mounts_read
     data_mount
     unbind
-    rm -rf $R $R.new $WORK/env
+    # Moved away first: a "dev" that starts now finds no environment, so it
+    # waits for the new one and mounts nothing into what is removed.
+    rm -rf $R.old $R.new
+    if [ -d $R ]; then mv $R $R.old; fi
+    mounts_read
+    case "$MOUNTS" in
+    *" $R.old/"*) die "something was mounted in the environment while it was removed. Try again." ;;
+    esac
+    rm -rf $R.old $WORK/env
     exec 9>&-
     locked_setup
 }
@@ -276,11 +340,24 @@ enter() {
 
 # ---- Services ----
 
-svc_check() {
+svc_name() {
     case "${1:-}" in
     '' | *[!a-zA-Z0-9_-]*) die "a service name has letters, digits, - and _ only" ;;
     esac
+}
+
+svc_check() {
+    svc_name "${1:-}"
     [ -f $SVC/$1/cmd ] || die "no service \"$1\". List them: dev service"
+}
+
+# Keep the last part of a log that grew over its limit. The file is emptied
+# in place: the service holds it open and writes at its end.
+log_trim() {
+    if [ "$(stat -c %s $1 2> /dev/null || echo 0)" -gt $LOG_MAX ]; then
+        cp $1 $1.old
+        : > $1
+    fi
 }
 
 svc_running() {
@@ -288,16 +365,38 @@ svc_running() {
 }
 
 # The keeper of one service (dev service-run NAME, in the background): starts
-# the command again 2 s after it stops, until "stop" removes the pid file.
+# the command again when it stops, until "stop" removes the pid file. The
+# wait before a new start doubles from 2 s to a minute while the command
+# keeps ending early, so a broken service does not use up the processor.
 svc_run() {
     echo $$ > $RUN/$1.pid
+    log=$SVC/$1/log
+    trimmer=
+    trap 'kill $trimmer 2> /dev/null; exit 0' TERM
+    pause=2
     while [ -f $RUN/$1.pid ]; do
-        if [ "$(stat -c %s $SVC/$1/log 2> /dev/null || echo 0)" -gt 1048576 ]; then mv $SVC/$1/log $SVC/$1/log.old; fi
-        # Its own process group, so "stop" ends all its processes.
-        setsid chroot $R /bin/sh -c 'cd /work && exec /bin/sh -c "$1"' sh "$(cat $SVC/$1/cmd)" >> $SVC/$1/log 2>&1 &
-        echo $! > $RUN/$1.app
-        wait $! || true
-        sleep 2
+        log_trim $log
+        read -r started _ < /proc/uptime
+        # Its own process group, so "stop" ends all its processes. When the
+        # memory runs out, a service is ended before a part of the system.
+        setsid chroot $R /bin/sh -c 'echo 600 > /proc/self/oom_score_adj; cd /work && exec /bin/sh -c "$1"' sh \
+            "$(cat $SVC/$1/cmd)" >> $log 2>&1 &
+        app=$!
+        echo $app > $RUN/$1.app
+        # A service that writes much is cut while it runs too.
+        (while sleep 60; do log_trim $log; done) &
+        trimmer=$!
+        status=0
+        wait $app || status=$?
+        kill $trimmer 2> /dev/null || true
+        [ -f $RUN/$1.pid ] || break
+        read -r ended _ < /proc/uptime
+        ran=$((${ended%.*} - ${started%.*}))
+        if [ $ran -ge 60 ]; then pause=2; fi
+        echo "$(date '+%Y-%m-%d %H:%M:%S') dev: ended with status $status after $ran s. Starting again in $pause s." >> $log
+        sleep $pause
+        pause=$((pause * 2))
+        if [ $pause -gt 60 ]; then pause=60; fi
     done
 }
 
@@ -334,21 +433,22 @@ cmd_service() {
     [ $# -eq 0 ] || shift
     case "$action" in
     list)
-        for d in $SVC/*/; do
-            [ -f $d/cmd ] || continue
-            n=$(basename $d)
+        for d in "$SVC"/*/; do
+            [ -f "$d/cmd" ] || continue
+            n=$(basename "$d")
             state=stopped
-            if svc_running $n; then state=running; fi
-            printf '%-16s %-8s %s\n' "$n" $state "$(cat $d/cmd)"
+            if svc_running "$n"; then state=running; fi
+            printf '%-16s %-8s %s\n' "$n" $state "$(cat "$d/cmd")"
         done
         ;;
     add)
         [ $# -ge 2 ] || die "usage: dev service add NAME CMD"
         n=$1
         shift
+        # Before the name is used for a folder.
+        svc_name "$n"
         mkdir -p $SVC/$n
         echo "$*" > $SVC/$n/cmd
-        svc_check $n
         svc_stop $n
         svc_start $n
         echo "Service $n runs now and at every boot. Its output: dev service log $n"
@@ -378,8 +478,14 @@ cmd_service() {
         tail -n 40 $SVC/$1/log
         ;;
     start-all)
-        for d in $SVC/*/; do
-            if [ -f $d/cmd ]; then svc_start "$(basename $d)"; fi
+        for d in "$SVC"/*/; do
+            [ -f "$d/cmd" ] || continue
+            n=$(basename "$d")
+            # A folder that "add" did not make is not a service.
+            case "$n" in
+            *[!a-zA-Z0-9_-]*) continue ;;
+            esac
+            svc_start $n
         done
         ;;
     *)
@@ -407,6 +513,7 @@ service)
     cmd_service "$@"
     ;;
 service-run)
+    svc_check "${2:-}"
     binds
     env_vars
     svc_run $2
@@ -414,7 +521,12 @@ service-run)
 *)
     enter
     export PS1='(dev) \w # '
-    [ $# -gt 0 ] || set -- /bin/sh
+    if [ $# -eq 0 ]; then
+        [ ! -t 1 ] || echo 'This is /work. examples/ holds the examples of the library: see examples/README.md.'
+        set -- /bin/sh
+    fi
+    # When the memory runs out, a program of the user is ended before a part of the system.
+    echo 300 > /proc/self/oom_score_adj 2> /dev/null || true
     exec chroot $R /bin/sh -c 'cd /work && exec "$@"' sh "$@"
     ;;
 esac

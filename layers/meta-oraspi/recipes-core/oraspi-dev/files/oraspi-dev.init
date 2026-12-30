@@ -21,10 +21,11 @@ start)
         for p in $(pidof ttyrun); do
             if grep -q ttyGS0 /proc/$p/cmdline; then kill $p; fi
         done
+        # After ten tries the services still start, in the environment as it is.
         i=0
         until /usr/bin/dev setup; do
             i=$((i + 1))
-            [ $i -lt 10 ] || exit 1
+            [ $i -lt 10 ] || break
             sleep 30
         done
         /usr/bin/dev service start-all

@@ -289,6 +289,32 @@ class Commands(unittest.TestCase):
             for command in commands:
                 self.assertRegex(done.stdout, r"(?m)^  %s " % command)
 
+    def test_the_command_runs_through_a_link_from_any_folder(self):
+        box, other = sandbox(), tempfile.mkdtemp(prefix="oraspi-test-")
+        try:
+            # In the place of ssh: says in which folder the command ran it.
+            with open(os.path.join(other, "ssh"), "w") as f:
+                f.write("#!/bin/sh\npwd > \"$SEEN\"\n")
+            os.chmod(os.path.join(other, "ssh"), 0o755)
+            os.mkdir(os.path.join(other, "bin"))
+            links = (os.path.join(other, "oraspi"), os.path.join(other, "bin", "oraspi"))
+            os.symlink(os.path.join(box, "oraspi"), links[0])
+            # A link to a link, with a path from its own folder.
+            os.symlink("../oraspi", links[1])
+            for link in links:
+                seen = os.path.join(other, "seen")
+                env = dict(os.environ, PATH=other + ":" + os.environ["PATH"], HOME=other, SEEN=seen,
+                           ORASPI_BOARD="192.0.2.1")
+                done = subprocess.run([link, "ssh", "true"], cwd="/", env=env, capture_output=True, text=True,
+                                      stdin=subprocess.DEVNULL)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                with open(seen) as f:
+                    self.assertEqual(f.read().strip(), os.path.realpath(box), link)
+                os.unlink(seen)
+        finally:
+            shutil.rmtree(box)
+            shutil.rmtree(other)
+
     def test_an_unknown_command_is_an_error(self):
         done, docker = self.run_oraspi("nothing-like-this")
         self.assertNotEqual(done.returncode, 0)
